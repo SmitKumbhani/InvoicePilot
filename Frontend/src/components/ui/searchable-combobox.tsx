@@ -70,33 +70,50 @@ export function SearchableCombobox({
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const shouldScrollRef = useRef(false);
+  const searchFnRef = useRef(searchFn);
+  searchFnRef.current = searchFn;
+  const requestIdRef = useRef(0);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const debouncedQuery = useDebounce(searchQuery, 250);
+  const effectiveQuery = searchQuery === "" ? "" : debouncedQuery;
 
   // Fetch results when the popover opens or the debounced query changes
-  const fetchResults = useCallback(
-    async (query: string) => {
-      setLoading(true);
-      try {
-        const results = await searchFn(query);
-        setOptions(results);
-        setSelectedIndex(-1);
-      } catch (err) {
-        console.error(`[SearchableCombobox] Error fetching options for query "${query}":`, err);
-        setOptions([]);
-      } finally {
+  const fetchResults = useCallback(async (query: string) => {
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    try {
+      const results = await searchFnRef.current(query);
+      if (requestId !== requestIdRef.current) return;
+      itemRefs.current = [];
+      setOptions(results);
+      setSelectedIndex(-1);
+      if (listRef.current) {
+        listRef.current.scrollTop = 0;
+      }
+    } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      console.error(`[SearchableCombobox] Error fetching options for query "${query}":`, err);
+      itemRefs.current = [];
+      setOptions([]);
+    } finally {
+      if (requestId === requestIdRef.current) {
         setLoading(false);
       }
-    },
-    [searchFn]
-  );
+    }
+  }, []);
 
   // Load initial results when popover opens or debounced query changes
   useEffect(() => {
     if (open) {
-      fetchResults(debouncedQuery);
+      fetchResults(effectiveQuery);
+    } else {
+      requestIdRef.current += 1;
     }
-  }, [open, debouncedQuery, fetchResults]);
+  }, [open, effectiveQuery, fetchResults]);
 
   // Focus input when popover opens, reset search when it closes
   useEffect(() => {
@@ -107,17 +124,44 @@ export function SearchableCombobox({
     } else {
       setSearchQuery("");
       setSelectedIndex(-1);
+      lastPointerPosRef.current = null;
     }
   }, [open]);
+
+  // Keep the keyboard-focused option scrolled into view within CommandList
+  useEffect(() => {
+    if (!shouldScrollRef.current || selectedIndex < 0) return;
+    shouldScrollRef.current = false;
+
+    const itemEl = itemRefs.current[selectedIndex];
+    const listEl = listRef.current;
+    if (!itemEl || !listEl) return;
+
+    if (selectedIndex === 0) {
+      listEl.scrollTop = 0;
+      return;
+    }
+
+    const listRect = listEl.getBoundingClientRect();
+    const itemRect = itemEl.getBoundingClientRect();
+
+    if (itemRect.top < listRect.top) {
+      listEl.scrollTop -= listRect.top - itemRect.top + 4;
+    } else if (itemRect.bottom > listRect.bottom) {
+      listEl.scrollTop += itemRect.bottom - listRect.bottom + 4;
+    }
+  }, [selectedIndex, options]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (options.length === 0) return;
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      shouldScrollRef.current = true;
       setSelectedIndex((prev) => (prev < options.length - 1 ? prev + 1 : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      shouldScrollRef.current = true;
       setSelectedIndex((prev) => (prev > 0 ? prev - 1 : options.length - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -165,7 +209,7 @@ export function SearchableCombobox({
             value={searchQuery}
             onValueChange={setSearchQuery}
           />
-          <CommandList>
+          <CommandList ref={listRef}>
             {loading ? (
               <div className="flex items-center justify-center py-6">
                 <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
@@ -177,11 +221,25 @@ export function SearchableCombobox({
                 {options.map((option, idx) => (
                   <CommandItem
                     key={option.value}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
                     value={option.value}
+                    aria-selected={idx === selectedIndex}
                     className={cn(
                       idx === selectedIndex && "bg-accent text-accent-foreground"
                     )}
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onMouseMove={(e) => {
+                      const lastPos = lastPointerPosRef.current;
+                      if (lastPos && lastPos.x === e.clientX && lastPos.y === e.clientY) {
+                        return;
+                      }
+                      lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+                      if (selectedIndex !== idx) {
+                        shouldScrollRef.current = false;
+                        setSelectedIndex(idx);
+                      }
+                    }}
                     onSelect={() => {
                       onSelect(option.value, option.label, option.extra);
                       setOpen(false);
