@@ -1,9 +1,11 @@
+import csv
+import io
 import os
 import re
 import time
 from datetime import date
 from threading import Lock
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 import psycopg2
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -17,6 +19,8 @@ invoice_number_migration_last_attempt = 0.0
 MIGRATION_RETRY_INTERVAL_SECONDS = 30
 payment_schema_migration_complete = False
 payment_schema_migration_last_attempt = 0.0
+item_schema_migration_complete = False
+item_schema_migration_last_attempt = 0.0
 
 @app.before_request
 def log_request_info():
@@ -221,8 +225,61 @@ def ensure_customer_payment_schema():
                 conn.close()
 
 
+def ensure_item_schema():
+    global item_schema_migration_complete, item_schema_migration_last_attempt
+
+    if item_schema_migration_complete:
+        return
+
+    now = time.monotonic()
+    if now - item_schema_migration_last_attempt < MIGRATION_RETRY_INTERVAL_SECONDS:
+        return
+
+    with invoice_number_migration_lock:
+        if item_schema_migration_complete:
+            return
+
+        now = time.monotonic()
+        if now - item_schema_migration_last_attempt < MIGRATION_RETRY_INTERVAL_SECONDS:
+            return
+
+        item_schema_migration_last_attempt = now
+        conn = None
+        cur = None
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute('ALTER TABLE items ADD COLUMN IF NOT EXISTS purchase_price NUMERIC(10, 2) NOT NULL DEFAULT 0.00;')
+            cur.execute(
+                '''
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint WHERE conname = 'items_purchase_price_check'
+                    ) THEN
+                        ALTER TABLE items ADD CONSTRAINT items_purchase_price_check CHECK (purchase_price >= 0);
+                    END IF;
+                END $$;
+                '''
+            )
+            conn.commit()
+            item_schema_migration_complete = True
+            app.logger.info("Item schema migration complete.")
+        except Exception as migration_error:
+            if conn:
+                conn.rollback()
+            app.logger.error("Item schema migration failed: %s", migration_error)
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+
 @app.before_request
 def run_startup_migrations():
+    ensure_item_schema()
     ensure_customer_payment_schema()
     ensure_invoice_number_migration()
 
@@ -379,27 +436,53 @@ def search_customers():
 
 # -- Item & Price Management --
 
+def parse_non_negative_decimal(value, field_name):
+    try:
+        amount = Decimal(str(value).strip())
+    except (TypeError, ValueError, InvalidOperation):
+        return None, f'{field_name} must be a valid number'
+
+    if not amount.is_finite() or amount < Decimal('0'):
+        return None, f'{field_name} must be 0 or greater'
+
+    return amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP), None
+
+
+def normalize_item_group_key(group_name):
+    cleaned = (group_name or '').strip().lower()
+    if cleaned in ('', 'uncategorized'):
+        return ''
+    return cleaned
+
+
+def serialize_item_row(row):
+    purchase_price = row[4] if len(row) > 4 and row[4] is not None else Decimal('0.00')
+    payload = {
+        "id": row[0],
+        "name": row[1],
+        "group_name": row[2],
+        "price": row[3],
+        "purchase_price": purchase_price,
+        "purchasePrice": purchase_price,
+    }
+    if len(row) > 5:
+        payload["created_at"] = row[5]
+    if len(row) > 6:
+        payload["updated_at"] = row[6]
+    return payload
+
+
 @app.route('/api/items', methods=['GET'])
 def get_items():
     try:
         conn = get_db_connection()
         cur = conn.cursor()
-        cur.execute('SELECT id, name, group_name, price, created_at, updated_at FROM items ORDER BY created_at DESC;')
+        cur.execute('SELECT id, name, group_name, price, purchase_price, created_at, updated_at FROM items ORDER BY created_at DESC;')
         items = cur.fetchall()
         cur.close()
         conn.close()
 
-        item_list = []
-        for item in items:
-            item_list.append({
-                "id": item[0],
-                "name": item[1],
-                "group_name": item[2],
-                "price": item[3],
-                "created_at": item[4],
-                "updated_at": item[5]
-            })
-        return jsonify(item_list)
+        return jsonify([serialize_item_row(item) for item in items])
     except Exception as e:
         print(e)
         return internal_error(e)
@@ -407,26 +490,46 @@ def get_items():
 @app.route('/api/items', methods=['POST'])
 def create_item():
     try:
-        data = request.get_json()
-        name = data.get('name')
-        group_name = data.get('group_name')
-        price = data.get('price')
+        data = request.get_json() or {}
+        name = (data.get('name') or '').strip()
+        group_name_raw = data.get('group_name') if 'group_name' in data else data.get('groupName')
+        group_name = group_name_raw.strip() if isinstance(group_name_raw, str) and group_name_raw.strip() else None
+        raw_price = data.get('price')
+        raw_purchase_price = data.get('purchase_price') if 'purchase_price' in data else data.get('purchasePrice')
 
-        if not name or not price:
+        if not name or raw_price is None or str(raw_price).strip() == '':
             return jsonify({'error': 'Missing name or price'}), 400
+
+        price, price_err = parse_non_negative_decimal(raw_price, 'price')
+        if price_err:
+            return jsonify({'error': price_err}), 400
+
+        if raw_purchase_price is None or str(raw_purchase_price).strip() == '':
+            purchase_price = Decimal('0.00')
+        else:
+            purchase_price, purchase_err = parse_non_negative_decimal(raw_purchase_price, 'purchase_price')
+            if purchase_err:
+                return jsonify({'error': purchase_err}), 400
 
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute(
-            'INSERT INTO items (name, group_name, price) VALUES (%s, %s, %s) RETURNING id;',
-            (name, group_name, price)
+            'INSERT INTO items (name, group_name, price, purchase_price) VALUES (%s, %s, %s, %s) RETURNING id;',
+            (name, group_name, price, purchase_price)
         )
         new_item_id = cur.fetchone()[0]
         conn.commit()
         cur.close()
         conn.close()
 
-        return jsonify({'id': new_item_id, 'name': name, 'group_name': group_name, 'price': price}), 201
+        return jsonify({
+            'id': new_item_id,
+            'name': name,
+            'group_name': group_name,
+            'price': price,
+            'purchase_price': purchase_price,
+            'purchasePrice': purchase_price,
+        }), 201
     except Exception as e:
         print(e)
         return internal_error(e)
@@ -434,29 +537,224 @@ def create_item():
 @app.route('/api/items/<uuid:item_id>', methods=['PUT'])
 def update_item(item_id):
     try:
-        data = request.get_json()
-        name = data.get('name')
-        group_name = data.get('group_name')
-        price = data.get('price')
+        data = request.get_json() or {}
+        name = (data.get('name') or '').strip()
+        group_name_raw = data.get('group_name') if 'group_name' in data else data.get('groupName')
+        group_name = group_name_raw.strip() if isinstance(group_name_raw, str) and group_name_raw.strip() else None
+        raw_price = data.get('price')
+        has_purchase_price = 'purchase_price' in data or 'purchasePrice' in data
+        raw_purchase_price = data.get('purchase_price') if 'purchase_price' in data else data.get('purchasePrice')
 
-        if not name or not price:
+        if not name or raw_price is None or str(raw_price).strip() == '':
             return jsonify({'error': 'Missing name or price'}), 400
+
+        price, price_err = parse_non_negative_decimal(raw_price, 'price')
+        if price_err:
+            return jsonify({'error': price_err}), 400
+
+        purchase_price = None
+        if has_purchase_price and raw_purchase_price is not None and str(raw_purchase_price).strip() != '':
+            purchase_price, purchase_err = parse_non_negative_decimal(raw_purchase_price, 'purchase_price')
+            if purchase_err:
+                return jsonify({'error': purchase_err}), 400
+        elif has_purchase_price and (raw_purchase_price is None or str(raw_purchase_price).strip() == ''):
+            purchase_price = Decimal('0.00')
 
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute(
-            'UPDATE items SET name = %s, group_name = %s, price = %s, updated_at = NOW() WHERE id = %s RETURNING id;',
-            (name, group_name, price, str(item_id))
+            '''
+            UPDATE items
+            SET name = %s,
+                group_name = %s,
+                price = %s,
+                purchase_price = COALESCE(%s, purchase_price),
+                updated_at = NOW()
+            WHERE id = %s
+            RETURNING id, purchase_price;
+            ''',
+            (name, group_name, price, purchase_price, str(item_id))
         )
-        updated_item_id = cur.fetchone()
+        updated_row = cur.fetchone()
         conn.commit()
         cur.close()
         conn.close()
 
-        if updated_item_id:
-            return jsonify({'id': str(item_id), 'name': name, 'group_name': group_name, 'price': price})
+        if updated_row:
+            return jsonify({
+                'id': str(item_id),
+                'name': name,
+                'group_name': group_name,
+                'price': price,
+                'purchase_price': updated_row[1],
+                'purchasePrice': updated_row[1],
+            })
         else:
             return jsonify({'error': 'Item not found'}), 404
+    except Exception as e:
+        print(e)
+        return internal_error(e)
+
+
+@app.route('/api/items/import', methods=['POST'])
+def import_items():
+    conn = None
+    cur = None
+    try:
+        payload = request.get_json()
+        if isinstance(payload, dict):
+            rows = payload.get('items', [])
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            return jsonify({'error': 'Request body must be a JSON object with an "items" array'}), 400
+
+        if not isinstance(rows, list):
+            return jsonify({'error': '"items" must be an array'}), 400
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute('SELECT id, name, group_name, price, purchase_price FROM items FOR UPDATE;')
+        existing_rows = cur.fetchall()
+
+        existing_by_key = {}
+        for item_id, existing_name, existing_group, existing_price, existing_purchase_price in existing_rows:
+            key = (normalize_item_group_key(existing_group), (existing_name or '').strip().lower())
+            if key not in existing_by_key:
+                existing_by_key[key] = {
+                    'id': str(item_id),
+                    'name': existing_name,
+                    'group_name': existing_group,
+                    'price': existing_price,
+                    'purchase_price': existing_purchase_price if existing_purchase_price is not None else Decimal('0.00'),
+                }
+
+        inserted_count = 0
+        updated_count = 0
+        errors = []
+
+        for idx, row in enumerate(rows, start=1):
+            if not isinstance(row, dict):
+                errors.append(f'Row {idx}: invalid row format')
+                continue
+
+            name = str(row.get('name') or '').strip()
+            if not name:
+                errors.append(f'Row {idx}: missing item name')
+                continue
+
+            raw_group = row.get('group_name') if 'group_name' in row else row.get('groupName')
+            group_name = str(raw_group).strip() if raw_group is not None else ''
+
+            raw_selling = row.get('selling_price') if 'selling_price' in row else row.get('price')
+            if raw_selling is None or str(raw_selling).strip() == '':
+                errors.append(f'Row {idx} ({name}): missing selling_price')
+                continue
+
+            selling_price, selling_err = parse_non_negative_decimal(raw_selling, 'selling_price')
+            if selling_err:
+                errors.append(f'Row {idx} ({name}): {selling_err}')
+                continue
+
+            raw_purchase = row.get('purchase_price') if 'purchase_price' in row else row.get('purchasePrice')
+            has_purchase_value = raw_purchase is not None and str(raw_purchase).strip() != ''
+            parsed_purchase = None
+            if has_purchase_value:
+                parsed_purchase, purchase_err = parse_non_negative_decimal(raw_purchase, 'purchase_price')
+                if purchase_err:
+                    errors.append(f'Row {idx} ({name}): {purchase_err}')
+                    continue
+
+            match_key = (normalize_item_group_key(group_name), name.lower())
+            existing = existing_by_key.get(match_key)
+
+            if existing:
+                next_group = group_name if group_name else existing['group_name']
+                next_purchase = parsed_purchase if parsed_purchase is not None else existing['purchase_price']
+                cur.execute(
+                    '''
+                    UPDATE items
+                    SET name = %s,
+                        group_name = %s,
+                        price = %s,
+                        purchase_price = %s,
+                        updated_at = NOW()
+                    WHERE id = %s;
+                    ''',
+                    (name, next_group, selling_price, next_purchase, existing['id'])
+                )
+                existing['name'] = name
+                existing['group_name'] = next_group
+                existing['price'] = selling_price
+                existing['purchase_price'] = next_purchase
+                updated_count += 1
+            else:
+                next_group = group_name if group_name else None
+                next_purchase = parsed_purchase if parsed_purchase is not None else Decimal('0.00')
+                cur.execute(
+                    '''
+                    INSERT INTO items (name, group_name, price, purchase_price)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING id;
+                    ''',
+                    (name, next_group, selling_price, next_purchase)
+                )
+                new_id = cur.fetchone()[0]
+                existing_by_key[match_key] = {
+                    'id': str(new_id),
+                    'name': name,
+                    'group_name': next_group,
+                    'price': selling_price,
+                    'purchase_price': next_purchase,
+                }
+                inserted_count += 1
+
+        conn.commit()
+        return jsonify({
+            'inserted': inserted_count,
+            'updated': updated_count,
+            'skipped': len(errors),
+            'errors': errors[:20],
+        })
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        print(e)
+        return internal_error(e)
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/api/items/export', methods=['GET'])
+def export_items_csv():
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute('SELECT name, group_name, price, purchase_price FROM items ORDER BY group_name ASC NULLS LAST, name ASC;')
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        output = io.StringIO()
+        writer = csv.writer(output, lineterminator='\r\n')
+        writer.writerow(['name', 'group_name', 'selling_price', 'purchase_price'])
+        for name, group_name, price, purchase_price in rows:
+            writer.writerow([
+                name or '',
+                (group_name or '').strip(),
+                f'{Decimal(str(price or 0)):.2f}',
+                f'{Decimal(str(purchase_price or 0)):.2f}',
+            ])
+
+        csv_bytes = ('\ufeff' + output.getvalue()).encode('utf-8')
+        return Response(
+            csv_bytes,
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': 'attachment; filename="items_export.csv"'},
+        )
     except Exception as e:
         print(e)
         return internal_error(e)
@@ -485,7 +783,7 @@ def search_items():
 
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ''
         cur.execute(
-            f'SELECT id, name, group_name, price FROM items {where} ORDER BY name ASC LIMIT 20;',
+            f'SELECT id, name, group_name, price, purchase_price FROM items {where} ORDER BY name ASC LIMIT 20;',
             tuple(params)
         )
 
@@ -493,9 +791,7 @@ def search_items():
         cur.close()
         conn.close()
 
-        return jsonify([{
-            "id": i[0], "name": i[1], "group_name": i[2], "price": i[3]
-        } for i in items])
+        return jsonify([serialize_item_row(i) for i in items])
     except Exception as e:
         print(e)
         return internal_error(e)

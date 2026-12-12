@@ -8,6 +8,7 @@ export type Item = {
   id: string;
   name: string;
   price: number;
+  purchasePrice?: number;
   group_name?: string;
 };
 

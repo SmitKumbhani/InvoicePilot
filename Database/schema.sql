@@ -16,6 +16,7 @@ CREATE TABLE items (
     name TEXT NOT NULL,
     group_name TEXT,
     price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
+    purchase_price NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (purchase_price >= 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

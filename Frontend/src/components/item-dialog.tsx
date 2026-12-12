@@ -35,9 +35,9 @@ import type { Item } from "@/lib/types";
 import { useEffect, useState, useMemo, useRef } from "react";
 
 const itemSchema = z.object({
-  name: z.string().min(3, "Item name must be at least 3 characters."),
-  price: z.coerce.number().min(0.01, "Sale price must be positive."),
-  purchasePrice: z.coerce.number().min(0.01, "Purchase price must be positive.").optional(),
+  name: z.string().min(1, "Item name is required."),
+  price: z.coerce.number().min(0, "Sale price must be 0 or greater."),
+  purchasePrice: z.coerce.number().min(0, "Purchase price must be 0 or greater.").optional(),
   group_name: z.string().optional(),
 });
 
@@ -263,7 +263,7 @@ export function ItemDialog({ open, onOpenChange, item }: ItemDialogProps) {
         form.reset({
           name: item.name,
           price: item.price,
-          purchasePrice: item.price,
+          purchasePrice: item.purchasePrice ?? 0,
           group_name: item.group_name || "",
         });
       } else {

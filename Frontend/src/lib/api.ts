@@ -100,6 +100,14 @@ export const useApi = () => {
     return wrapApi("updateItem", () => serverActions.updateItem(itemId, itemData), { status: "Safe mode active" } as any);
   };
 
+  const importItems = async (items: serverActions.CsvImportItemPayload[]) => {
+    return wrapApi(
+      "importItems",
+      () => serverActions.importItems(items),
+      { inserted: 0, updated: 0, skipped: 0, errors: [] } as serverActions.CsvImportResult
+    );
+  };
+
   const createCustomer = async (customerData: { name: string; phone: string }) => {
     return wrapApi("createCustomer", () => serverActions.createCustomer(customerData), { status: "Safe mode active" } as any);
   };
@@ -130,6 +138,7 @@ export const useApi = () => {
     deleteCustomerPayment,
     createItem,
     updateItem,
+    importItems,
     createCustomer,
     updateCustomer,
     deleteCustomer,

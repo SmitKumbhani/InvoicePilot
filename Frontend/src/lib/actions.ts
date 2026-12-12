@@ -36,6 +36,14 @@ const toOptionalNumber = (value: unknown): number | undefined => {
 const toRecord = (value: unknown): Record<string, any> =>
   value && typeof value === "object" ? (value as Record<string, any>) : {};
 
+const normalizeItem = (item: any): Item => ({
+  id: String(item.id),
+  name: String(item.name ?? ""),
+  price: toNumber(item.price),
+  purchasePrice: toOptionalNumber(item.purchasePrice ?? item.purchase_price) ?? 0,
+  group_name: item.group_name ?? item.groupName ?? undefined,
+});
+
 const normalizeLineItem = (lineItem: any): LineItem => ({
   id: lineItem.id ? String(lineItem.id) : undefined,
   itemId: lineItem.itemId ?? lineItem.item_id ?? null,
@@ -282,11 +290,12 @@ export async function getCustomers(): Promise<Customer[]> {
 }
 
 export async function getItems(): Promise<Item[]> {
-  const res = await fetch(`${API_BASE_URL}/items`);
+  const res = await fetch(`${API_BASE_URL}/items`, { cache: "no-store" });
   if (!res.ok) {
     throw new Error("Failed to fetch items");
   }
-  return res.json();
+  const payload = await res.json();
+  return Array.isArray(payload) ? payload.map(normalizeItem) : [];
 }
 
 export async function getItemPriceHistory(
@@ -505,6 +514,41 @@ export async function updateItem(itemId: string, itemData: {
     return res.json();
 }
 
+export type CsvImportItemPayload = {
+  name: string;
+  group_name?: string;
+  selling_price: number;
+  purchase_price?: number;
+};
+
+export type CsvImportResult = {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  errors: string[];
+};
+
+export async function importItems(items: CsvImportItemPayload[]): Promise<CsvImportResult> {
+  const res = await fetch(`${API_BASE_URL}/items/import`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ items }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || "Failed to import items");
+  }
+
+  revalidatePath("/items");
+  revalidatePath("/invoices/new");
+  revalidatePath("/");
+
+  return res.json();
+}
+
 export async function createCustomer(customerData: {
   name: string;
   phone: string;
@@ -601,7 +645,8 @@ export async function searchCustomers(query: string): Promise<Customer[]> {
     if (q) url.searchParams.append("q", q);
     const res = await fetch(url.toString(), { cache: "no-store" });
     if (res.ok) {
-      return await res.json();
+      const payload = await res.json();
+      return Array.isArray(payload) ? payload.map(normalizeItem) : [];
     }
     console.warn(`[Server Actions] GET /customers/search returned status ${res.status} ${res.statusText}. Using fallback...`);
   } catch (err) {
@@ -642,7 +687,8 @@ export async function searchItems(query: string, group?: string): Promise<Item[]
     if (g) url.searchParams.append("group", g);
     const res = await fetch(url.toString(), { cache: "no-store" });
     if (res.ok) {
-      return await res.json();
+      const payload = await res.json();
+      return Array.isArray(payload) ? payload.map(normalizeItem) : [];
     }
     console.warn(`[Server Actions] GET /items/search returned status ${res.status} ${res.statusText}. Using fallback...`);
   } catch (err) {
@@ -653,7 +699,8 @@ export async function searchItems(query: string, group?: string): Promise<Item[]
   try {
     const res = await fetch(`${API_BASE_URL}/items`, { cache: "no-store" });
     if (res.ok) {
-      const allItems: Item[] = await res.json();
+      const rawItems = await res.json();
+      const allItems: Item[] = Array.isArray(rawItems) ? rawItems.map(normalizeItem) : [];
       const lowerQ = q.toLowerCase();
       const filtered = allItems
         .filter((item) => {

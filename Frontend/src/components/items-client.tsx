@@ -1,7 +1,8 @@
 
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { useRouter } from "next/navigation";
 import type { Item } from "@/lib/types";
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -15,22 +16,31 @@ import {
 } from "@/components/ui/table";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { Button } from "@/components/ui/button";
-import { PlusCircle, Pencil } from "lucide-react";
+import { PlusCircle, Pencil, Download, Upload } from "lucide-react";
 import { formatCurrency } from "@/lib/utils";
 import { ItemDialog } from "./item-dialog";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { compareNumber, compareText, useSortableData } from "@/hooks/use-sortable-data";
+import { useApi } from "@/lib/api";
+import { useToast } from "@/hooks/use-toast";
+import { parseItemsCsv, serializeItemsToCsv } from "@/lib/item-csv";
 
 type ItemsClientProps = {
   items: Item[];
 };
 
-type ItemSortKey = "name" | "group" | "price";
+type ItemSortKey = "name" | "group" | "price" | "purchasePrice";
 
 export function ItemsClient({ items: initialItems }: ItemsClientProps) {
+  const router = useRouter();
+  const { getItems, importItems } = useApi();
+  const { toast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
   const [items, setItems] = useState(initialItems);
+  const [isImporting, setIsImporting] = useState(false);
   
   const [itemSearch, setItemSearch] = useState("");
   const [groupSearch, setGroupSearch] = useState("");
@@ -50,6 +60,7 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
       name: (first, second) => compareText(first.name, second.name),
       group: (first, second) => compareText(first.group_name, second.group_name),
       price: (first, second) => compareNumber(first.price, second.price),
+      purchasePrice: (first, second) => compareNumber(first.purchasePrice ?? 0, second.purchasePrice ?? 0),
     }
   );
 
@@ -71,14 +82,88 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
   const handleAdd = () => {
     setSelectedItem(null);
     setIsDialogOpen(true);
-  }
+  };
 
   const handleDialogClose = (open: boolean) => {
     if (!open) {
       setSelectedItem(null);
     }
     setIsDialogOpen(open);
-  }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const latestItems = await getItems();
+      const csvText = serializeItemsToCsv(latestItems);
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      const today = new Date().toISOString().slice(0, 10);
+      anchor.href = url;
+      anchor.download = `items_export_${today}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+
+      toast({
+        title: "CSV Exported",
+        description: `Exported ${latestItems.length} item(s).`,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast({
+        variant: "destructive",
+        title: "Export Failed",
+        description: message,
+      });
+    }
+  };
+
+  const handleImportClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    setIsImporting(true);
+    try {
+      const text = await file.text();
+      const { items: parsedItems, errors } = parseItemsCsv(text);
+
+      if (parsedItems.length === 0) {
+        toast({
+          variant: "destructive",
+          title: "Import Failed",
+          description: errors[0] || "No valid items found in CSV.",
+        });
+        return;
+      }
+
+      const result = await importItems(parsedItems);
+      const freshItems = await getItems();
+      setItems(freshItems);
+      router.refresh();
+
+      const totalSkipped = errors.length + (result.skipped ?? 0);
+      toast({
+        title: "CSV Import Complete",
+        description: `Added ${result.inserted}, updated ${result.updated}${totalSkipped > 0 ? `, skipped ${totalSkipped}` : ""}.`,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast({
+        variant: "destructive",
+        title: "Import Failed",
+        description: message,
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
 
   const itemsContent = sortedItems.length === 0 ? (
     <div className="text-center text-muted-foreground mt-8">
@@ -96,6 +181,10 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Group</span>
                 <span>{item.group_name || 'N/A'}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Purchase Price</span>
+                <span>{formatCurrency(item.purchasePrice ?? 0)}</span>
               </div>
               <div className="flex justify-between font-semibold">
                 <span className="text-foreground">Sale Price</span>
@@ -119,6 +208,7 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
               <TableRow>
                 <SortableTableHead {...sortableHeadProps("name")}>Item Name</SortableTableHead>
                 <SortableTableHead {...sortableHeadProps("group")}>Group</SortableTableHead>
+                <SortableTableHead {...sortableHeadProps("purchasePrice")} className="text-right" align="right">Purchase Price</SortableTableHead>
                 <SortableTableHead {...sortableHeadProps("price")} className="text-right" align="right">Sale Price</SortableTableHead>
                 <TableHead className="w-20 text-right">Actions</TableHead>
               </TableRow>
@@ -128,6 +218,9 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
                 <TableRow key={item.id}>
                   <TableCell className="font-medium">{item.name}</TableCell>
                   <TableCell>{item.group_name}</TableCell>
+                  <TableCell className="text-right">
+                    {formatCurrency(item.purchasePrice ?? 0)}
+                  </TableCell>
                   <TableCell className="text-right">
                     {formatCurrency(item.price)}
                   </TableCell>
@@ -148,6 +241,13 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
 
   return (
     <div className="space-y-4">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={handleFileChange}
+      />
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto flex-1">
           <Input 
@@ -163,10 +263,20 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
             className="max-w-xs"
           />
         </div>
-        <Button onClick={handleAdd}>
-          <PlusCircle className="mr-2 h-4 w-4" />
-          Add New Item
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={handleExportCsv}>
+            <Download className="mr-2 h-4 w-4" />
+            Export CSV
+          </Button>
+          <Button variant="outline" onClick={handleImportClick} disabled={isImporting}>
+            <Upload className="mr-2 h-4 w-4" />
+            {isImporting ? "Importing..." : "Import CSV"}
+          </Button>
+          <Button onClick={handleAdd}>
+            <PlusCircle className="mr-2 h-4 w-4" />
+            Add New Item
+          </Button>
+        </div>
       </div>
       {itemsContent}
       <ItemDialog 
