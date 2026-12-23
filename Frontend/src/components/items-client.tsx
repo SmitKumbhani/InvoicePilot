@@ -24,6 +24,7 @@ import { compareNumber, compareText, useSortableData } from "@/hooks/use-sortabl
 import { useApi } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { parseItemsCsv, serializeItemsToCsv } from "@/lib/item-csv";
+import { triggerCsvDownload } from "@/lib/csv-utils";
 
 type ItemsClientProps = {
   items: Item[];
@@ -95,16 +96,8 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
     try {
       const latestItems = await getItems();
       const csvText = serializeItemsToCsv(latestItems);
-      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
       const today = new Date().toISOString().slice(0, 10);
-      anchor.href = url;
-      anchor.download = `items_export_${today}.csv`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
+      triggerCsvDownload(`items_export_${today}.csv`, csvText);
 
       toast({
         title: "CSV Exported",

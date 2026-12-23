@@ -1,14 +1,13 @@
 import type { CsvImportItemPayload } from "./actions";
 import type { Item } from "./types";
+import {
+  escapeCsvCell,
+  findColumnIndex,
+  normalizeHeader,
+  parseCsvMatrix,
+} from "./csv-utils";
 
 const CSV_HEADERS = ["name", "group_name", "selling_price", "purchase_price"] as const;
-
-function escapeCsvCell(value: string): string {
-  if (/[",\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
 
 /**
  * Serializes items into a UTF-8 RFC 4180 CSV string compatible with the Flutter Android app.
@@ -27,73 +26,6 @@ export function serializeItemsToCsv(items: Item[]): string {
   }
 
   return `\uFEFF${lines.join("\r\n")}\r\n`;
-}
-
-function parseCsvMatrix(rawText: string): string[][] {
-  const text = rawText.replace(/^\uFEFF/, "");
-  const rows: string[][] = [];
-  let currentRow: string[] = [];
-  let currentCell = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < text.length && text[i + 1] === '"') {
-          currentCell += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        currentCell += ch;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      currentRow.push(currentCell);
-      currentCell = "";
-    } else if (ch === "\r") {
-      currentRow.push(currentCell);
-      rows.push(currentRow);
-      currentRow = [];
-      currentCell = "";
-      if (i + 1 < text.length && text[i + 1] === "\n") {
-        i += 1;
-      }
-    } else if (ch === "\n") {
-      currentRow.push(currentCell);
-      rows.push(currentRow);
-      currentRow = [];
-      currentCell = "";
-    } else {
-      currentCell += ch;
-    }
-  }
-
-  if (currentCell.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentCell);
-    rows.push(currentRow);
-  }
-
-  return rows.filter((row) => row.some((cell) => cell.trim().length > 0));
-}
-
-function normalizeHeader(header: string): string {
-  return header.trim().toLowerCase().replace(/[\s-]+/g, "_");
-}
-
-function findColumnIndex(headers: string[], aliases: string[]): number {
-  for (const alias of aliases) {
-    const idx = headers.indexOf(alias);
-    if (idx !== -1) return idx;
-  }
-  return -1;
 }
 
 function parseNonNegativePrice(raw: string): number | null {

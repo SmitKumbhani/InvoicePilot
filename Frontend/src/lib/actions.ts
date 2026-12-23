@@ -322,7 +322,7 @@ export async function getInvoiceById(invoiceId: string): Promise<Invoice | undef
 }
 
 export async function getCustomers(): Promise<Customer[]> {
-  const res = await backendFetch(`${API_BASE_URL}/customers`);
+  const res = await backendFetch(`${API_BASE_URL}/customers`, { cache: "no-store" });
   if (!res.ok) {
     throw new Error("Failed to fetch customers");
   }
@@ -583,6 +583,34 @@ export async function importItems(items: CsvImportItemPayload[]): Promise<CsvImp
   }
 
   revalidatePath("/items");
+  revalidatePath("/invoices/new");
+  revalidatePath("/");
+
+  return res.json();
+}
+
+export type CsvImportCustomerPayload = {
+  name: string;
+  phone: string;
+};
+
+export async function importCustomers(
+  customers: CsvImportCustomerPayload[]
+): Promise<CsvImportResult> {
+  const res = await backendFetch(`${API_BASE_URL}/customers/import`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ customers }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || "Failed to import customers");
+  }
+
+  revalidatePath("/customers");
   revalidatePath("/invoices/new");
   revalidatePath("/");
 
