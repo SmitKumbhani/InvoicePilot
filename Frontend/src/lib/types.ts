@@ -120,3 +120,55 @@ export type SaleItem = {
   invoiceId: string;
   invoiceNumber: string;
 };
+
+export type ExportedLineItemRecord = {
+  lineOrder: number;
+  itemId?: string | null;
+  itemName: string;
+  groupName: string;
+  description: string;
+  quantity: number;
+  unitPrice: number;
+};
+
+export type ExportedInvoiceRecord = {
+  id?: string;
+  invoiceNumber: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone: string;
+  issueDate: string;
+  status: InvoiceStatus;
+  total?: number;
+  amountPaid?: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  lineItems: ExportedLineItemRecord[];
+};
+
+export type ExportedPaymentRecord = {
+  id?: string;
+  customerId?: string;
+  customerName?: string;
+  customerPhone: string;
+  amount: number;
+  paymentDate: string;
+  note?: string | null;
+  createdAt?: string | null;
+};
+
+export type InvoiceExportBundle = {
+  version: number;
+  exportedAt?: string;
+  invoices: ExportedInvoiceRecord[];
+  payments: ExportedPaymentRecord[];
+};
+
+export type InvoiceImportResult = {
+  invoicesInserted: number;
+  invoicesUpdated: number;
+  paymentsInserted: number;
+  paymentsSkipped: number;
+  skipped: number;
+  errors: string[];
+};

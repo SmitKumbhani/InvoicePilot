@@ -76,8 +76,12 @@ export function findColumnIndex(headers: string[], aliases: string[]): number {
   return -1;
 }
 
-export function triggerCsvDownload(filename: string, csvText: string): void {
-  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+export function triggerFileDownload(
+  filename: string,
+  content: string,
+  mimeType: string
+): void {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -86,4 +90,8 @@ export function triggerCsvDownload(filename: string, csvText: string): void {
   anchor.click();
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
+}
+
+export function triggerCsvDownload(filename: string, csvText: string): void {
+  triggerFileDownload(filename, csvText, "text/csv;charset=utf-8;");
 }

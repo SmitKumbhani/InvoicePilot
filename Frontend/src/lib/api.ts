@@ -12,6 +12,8 @@ import type {
   CustomerPaymentsResponse,
   CreateCustomerPaymentInput,
   UpdateCustomerPaymentInput,
+  InvoiceExportBundle,
+  InvoiceImportResult,
 } from "./types";
 
 export const useApi = () => {
@@ -132,6 +134,29 @@ export const useApi = () => {
     return wrapApi("deleteInvoice", () => serverActions.deleteInvoice(invoiceId), { success: true });
   };
 
+  const exportInvoicesBundle = async () => {
+    return wrapApi(
+      "exportInvoicesBundle",
+      () => serverActions.exportInvoicesBundle(),
+      { version: 1, invoices: [], payments: [] } as InvoiceExportBundle
+    );
+  };
+
+  const importInvoicesBundle = async (bundle: InvoiceExportBundle) => {
+    return wrapApi(
+      "importInvoicesBundle",
+      () => serverActions.importInvoicesBundle(bundle),
+      {
+        invoicesInserted: 0,
+        invoicesUpdated: 0,
+        paymentsInserted: 0,
+        paymentsSkipped: 0,
+        skipped: 0,
+        errors: [],
+      } as InvoiceImportResult
+    );
+  };
+
   return {
     getInvoices,
     getInvoiceById,
@@ -152,5 +177,7 @@ export const useApi = () => {
     updateCustomer,
     deleteCustomer,
     deleteInvoice,
+    exportInvoicesBundle,
+    importInvoicesBundle,
   };
 };
