@@ -11,9 +11,10 @@ from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from threading import Lock
 from urllib.parse import urlparse
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, stream_with_context
 from flask_cors import CORS
 import psycopg2
+from psycopg2.extras import execute_values
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 app = Flask(__name__)
@@ -27,6 +28,63 @@ payment_schema_migration_complete = False
 payment_schema_migration_last_attempt = 0.0
 item_schema_migration_complete = False
 item_schema_migration_last_attempt = 0.0
+
+PROGRESS_INTERVAL_SECONDS = 5.0
+
+
+def iter_chunks(seq, chunk_size=200):
+    for start in range(0, len(seq), chunk_size):
+        yield seq[start:start + chunk_size]
+
+
+def stream_ndjson_events(event_generator):
+    def generate():
+        last_emit = None
+        try:
+            for event_type, payload in event_generator:
+                if event_type == 'progress':
+                    now = time.monotonic()
+                    if last_emit is None or (now - last_emit) >= PROGRESS_INTERVAL_SECONDS:
+                        last_emit = now
+                        yield json.dumps({'type': 'progress', **payload}) + '\n'
+                elif event_type == 'done':
+                    yield json.dumps({'type': 'done', 'result': payload}) + '\n'
+        except Exception as exc:
+            print(exc)
+            yield json.dumps({'type': 'error', 'error': str(exc)}) + '\n'
+
+    return Response(
+        stream_with_context(generate()),
+        mimetype='application/x-ndjson; charset=utf-8',
+        headers={
+            'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
+        },
+    )
+
+
+def consume_import_events(event_generator):
+    final_result = None
+    for event_type, payload in event_generator:
+        if event_type == 'done':
+            final_result = payload
+    return final_result
+
+
+def execute_in_progress_chunks(cur, sql, rows, label, processed_offset, total_work, chunk_size=500):
+    processed = processed_offset
+    for chunk in iter_chunks(rows, chunk_size=chunk_size):
+        execute_values(cur, sql, chunk, page_size=chunk_size)
+        processed += len(chunk)
+        percent = min(99, int((processed * 99) / max(total_work, 1)))
+        yield ('progress', {
+            'processed': processed,
+            'total': total_work,
+            'percent': percent,
+            'message': f'{label} ({processed} / {total_work})...',
+        })
+    return processed
+
 
 @app.before_request
 def verify_backend_api_secret():
@@ -296,9 +354,98 @@ def ensure_item_schema():
 
 @app.before_request
 def run_startup_migrations():
-    ensure_item_schema()
-    ensure_customer_payment_schema()
-    ensure_invoice_number_migration()
+    global item_schema_migration_complete, item_schema_migration_last_attempt
+    global payment_schema_migration_complete, payment_schema_migration_last_attempt
+    global invoice_number_migration_complete, invoice_number_migration_last_attempt
+
+    if (
+        item_schema_migration_complete
+        and payment_schema_migration_complete
+        and invoice_number_migration_complete
+    ):
+        return
+
+    now = time.monotonic()
+    last_attempt = max(
+        item_schema_migration_last_attempt,
+        payment_schema_migration_last_attempt,
+        invoice_number_migration_last_attempt,
+    )
+    if now - last_attempt < MIGRATION_RETRY_INTERVAL_SECONDS:
+        return
+
+    fast_check_needed = False
+    with invoice_number_migration_lock:
+        if (
+            item_schema_migration_complete
+            and payment_schema_migration_complete
+            and invoice_number_migration_complete
+        ):
+            return
+
+        conn = None
+        cur = None
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute(
+                '''
+                SELECT
+                    EXISTS(
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'items' AND column_name = 'purchase_price'
+                    ),
+                    EXISTS(
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'customer_payments'
+                    ),
+                    EXISTS(
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'payment_allocations'
+                    ),
+                    EXISTS(
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'line_items' AND column_name = 'line_order'
+                    ),
+                    EXISTS(
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'invoices'
+                    );
+                '''
+            )
+            has_purchase_price, has_payments, has_allocations, has_line_order, has_invoices = cur.fetchone()
+            has_legacy_inv = False
+            if has_invoices:
+                cur.execute("SELECT EXISTS(SELECT 1 FROM invoices WHERE UPPER(invoice_number) LIKE 'INV%' LIMIT 1);")
+                has_legacy_inv = bool(cur.fetchone()[0])
+
+            if has_purchase_price:
+                item_schema_migration_complete = True
+            if has_payments and has_allocations and has_line_order:
+                payment_schema_migration_complete = True
+            if has_invoices and not has_legacy_inv:
+                invoice_number_migration_complete = True
+
+            fast_check_needed = not (
+                item_schema_migration_complete
+                and payment_schema_migration_complete
+                and invoice_number_migration_complete
+            )
+            if not fast_check_needed:
+                return
+        except Exception as check_error:
+            app.logger.error("Startup migration fast-check failed: %s", check_error)
+            fast_check_needed = True
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    if fast_check_needed:
+        ensure_item_schema()
+        ensure_customer_payment_schema()
+        ensure_invoice_number_migration()
 
 
 # --- Database Connection ---
@@ -472,21 +619,17 @@ def search_customers():
         return internal_error(e)
 
 
-@app.route('/api/customers/import', methods=['POST'])
-def import_customers():
+def _run_customers_import(rows):
     conn = None
     cur = None
     try:
-        payload = request.get_json()
-        if isinstance(payload, dict):
-            rows = payload.get('customers', [])
-        elif isinstance(payload, list):
-            rows = payload
-        else:
-            return jsonify({'error': 'Request body must be a JSON object with a "customers" array'}), 400
-
-        if not isinstance(rows, list):
-            return jsonify({'error': '"customers" must be an array'}), 400
+        total_rows = len(rows)
+        yield ('progress', {
+            'processed': 0,
+            'total': total_rows,
+            'percent': 0,
+            'message': f'Preparing {total_rows} customer(s)...',
+        })
 
         conn = get_db_connection()
         cur = conn.cursor()
@@ -506,6 +649,8 @@ def import_customers():
         inserted_count = 0
         updated_count = 0
         errors = []
+        pending_inserts = {}
+        pending_updates = {}
 
         for idx, row in enumerate(rows, start=1):
             if not isinstance(row, dict):
@@ -532,52 +677,89 @@ def import_customers():
 
             existing = existing_by_phone.get(phone)
             if existing:
-                cur.execute(
-                    '''
-                    UPDATE customers
-                    SET name = %s,
-                        phone = %s,
-                        updated_at = NOW()
-                    WHERE id = %s;
-                    ''',
-                    (name, phone, existing['id'])
-                )
-                existing['name'] = name
-                updated_count += 1
+                if (existing['name'] or '').strip() != name or existing['phone'] != phone:
+                    pending_updates[existing['id']] = (existing['id'], name, phone)
+                    existing['name'] = name
+                    updated_count += 1
+            elif phone in pending_inserts:
+                if pending_inserts[phone] != (name, phone):
+                    pending_inserts[phone] = (name, phone)
+                    updated_count += 1
             else:
-                cur.execute(
-                    '''
-                    INSERT INTO customers (name, phone)
-                    VALUES (%s, %s)
-                    RETURNING id;
-                    ''',
-                    (name, phone)
-                )
-                new_id = cur.fetchone()[0]
-                existing_by_phone[phone] = {
-                    'id': str(new_id),
-                    'name': name,
-                    'phone': phone,
-                }
+                pending_inserts[phone] = (name, phone)
                 inserted_count += 1
 
+        insert_rows = list(pending_inserts.values())
+        update_rows = list(pending_updates.values())
+        total_work = max(len(insert_rows) + len(update_rows), 1)
+        processed = 0
+
+        if insert_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                'INSERT INTO customers (name, phone) VALUES %s;',
+                insert_rows,
+                'Adding customers',
+                processed,
+                total_work,
+            )
+
+        if update_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                '''
+                UPDATE customers AS c
+                SET name = v.name::text,
+                    phone = v.phone::varchar(50),
+                    updated_at = NOW()
+                FROM (VALUES %s) AS v(id, name, phone)
+                WHERE c.id = v.id::uuid;
+                ''',
+                update_rows,
+                'Updating customers',
+                processed,
+                total_work,
+            )
+
         conn.commit()
-        return jsonify({
+        yield ('done', {
             'inserted': inserted_count,
             'updated': updated_count,
             'skipped': len(errors),
             'errors': errors[:20],
         })
-    except Exception as e:
+    except Exception:
         if conn:
             conn.rollback()
-        print(e)
-        return internal_error(e)
+        raise
     finally:
         if cur:
             cur.close()
         if conn:
             conn.close()
+
+
+@app.route('/api/customers/import', methods=['POST'])
+def import_customers():
+    try:
+        payload = request.get_json()
+        if isinstance(payload, dict):
+            rows = payload.get('customers', [])
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            return jsonify({'error': 'Request body must be a JSON object with a "customers" array'}), 400
+
+        if not isinstance(rows, list):
+            return jsonify({'error': '"customers" must be an array'}), 400
+
+        if request.args.get('stream') == '1':
+            return stream_ndjson_events(_run_customers_import(rows))
+
+        return jsonify(consume_import_events(_run_customers_import(rows)))
+    except Exception as e:
+        print(e)
+        return internal_error(e)
 
 
 @app.route('/api/customers/export', methods=['GET'])
@@ -772,21 +954,17 @@ def update_item(item_id):
         return internal_error(e)
 
 
-@app.route('/api/items/import', methods=['POST'])
-def import_items():
+def _run_items_import(rows):
     conn = None
     cur = None
     try:
-        payload = request.get_json()
-        if isinstance(payload, dict):
-            rows = payload.get('items', [])
-        elif isinstance(payload, list):
-            rows = payload
-        else:
-            return jsonify({'error': 'Request body must be a JSON object with an "items" array'}), 400
-
-        if not isinstance(rows, list):
-            return jsonify({'error': '"items" must be an array'}), 400
+        total_rows = len(rows)
+        yield ('progress', {
+            'processed': 0,
+            'total': total_rows,
+            'percent': 0,
+            'message': f'Preparing {total_rows} item(s)...',
+        })
 
         conn = get_db_connection()
         cur = conn.cursor()
@@ -808,6 +986,8 @@ def import_items():
         inserted_count = 0
         updated_count = 0
         errors = []
+        pending_inserts = {}
+        pending_updates = {}
 
         for idx, row in enumerate(rows, start=1):
             if not isinstance(row, dict):
@@ -847,61 +1027,113 @@ def import_items():
             if existing:
                 next_group = group_name if group_name else existing['group_name']
                 next_purchase = parsed_purchase if parsed_purchase is not None else existing['purchase_price']
-                cur.execute(
-                    '''
-                    UPDATE items
-                    SET name = %s,
-                        group_name = %s,
-                        price = %s,
-                        purchase_price = %s,
-                        updated_at = NOW()
-                    WHERE id = %s;
-                    ''',
-                    (name, next_group, selling_price, next_purchase, existing['id'])
+                existing_price_norm = Decimal(str(existing['price'] or 0)).quantize(Decimal('0.01'))
+                existing_purchase_norm = Decimal(str(existing['purchase_price'] or 0)).quantize(Decimal('0.01'))
+                is_unchanged = (
+                    (existing['name'] or '').strip() == name
+                    and (existing['group_name'] or None) == (next_group or None)
+                    and existing_price_norm == selling_price
+                    and existing_purchase_norm == next_purchase
                 )
-                existing['name'] = name
-                existing['group_name'] = next_group
-                existing['price'] = selling_price
-                existing['purchase_price'] = next_purchase
-                updated_count += 1
+                if not is_unchanged:
+                    pending_updates[existing['id']] = (
+                        existing['id'],
+                        name,
+                        next_group,
+                        selling_price,
+                        next_purchase,
+                    )
+                    existing['name'] = name
+                    existing['group_name'] = next_group
+                    existing['price'] = selling_price
+                    existing['purchase_price'] = next_purchase
+                    updated_count += 1
+            elif match_key in pending_inserts:
+                prev_insert = pending_inserts[match_key]
+                next_group = group_name if group_name else prev_insert[1]
+                next_purchase = parsed_purchase if parsed_purchase is not None else prev_insert[3]
+                if prev_insert != (name, next_group, selling_price, next_purchase):
+                    pending_inserts[match_key] = (name, next_group, selling_price, next_purchase)
+                    updated_count += 1
             else:
                 next_group = group_name if group_name else None
                 next_purchase = parsed_purchase if parsed_purchase is not None else Decimal('0.00')
-                cur.execute(
-                    '''
-                    INSERT INTO items (name, group_name, price, purchase_price)
-                    VALUES (%s, %s, %s, %s)
-                    RETURNING id;
-                    ''',
-                    (name, next_group, selling_price, next_purchase)
-                )
-                new_id = cur.fetchone()[0]
-                existing_by_key[match_key] = {
-                    'id': str(new_id),
-                    'name': name,
-                    'group_name': next_group,
-                    'price': selling_price,
-                    'purchase_price': next_purchase,
-                }
+                pending_inserts[match_key] = (name, next_group, selling_price, next_purchase)
                 inserted_count += 1
 
+        insert_rows = list(pending_inserts.values())
+        update_rows = list(pending_updates.values())
+        total_work = max(len(insert_rows) + len(update_rows), 1)
+        processed = 0
+
+        if insert_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                'INSERT INTO items (name, group_name, price, purchase_price) VALUES %s;',
+                insert_rows,
+                'Adding items',
+                processed,
+                total_work,
+            )
+
+        if update_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                '''
+                UPDATE items AS i
+                SET name = v.name::text,
+                    group_name = v.group_name::text,
+                    price = v.price::numeric(10, 2),
+                    purchase_price = v.purchase_price::numeric(10, 2),
+                    updated_at = NOW()
+                FROM (VALUES %s) AS v(id, name, group_name, price, purchase_price)
+                WHERE i.id = v.id::uuid;
+                ''',
+                update_rows,
+                'Updating items',
+                processed,
+                total_work,
+            )
+
         conn.commit()
-        return jsonify({
+        yield ('done', {
             'inserted': inserted_count,
             'updated': updated_count,
             'skipped': len(errors),
             'errors': errors[:20],
         })
-    except Exception as e:
+    except Exception:
         if conn:
             conn.rollback()
-        print(e)
-        return internal_error(e)
+        raise
     finally:
         if cur:
             cur.close()
         if conn:
             conn.close()
+
+
+@app.route('/api/items/import', methods=['POST'])
+def import_items():
+    try:
+        payload = request.get_json()
+        if isinstance(payload, dict):
+            rows = payload.get('items', [])
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            return jsonify({'error': 'Request body must be a JSON object with an "items" array'}), 400
+
+        if not isinstance(rows, list):
+            return jsonify({'error': '"items" must be an array'}), 400
+
+        if request.args.get('stream') == '1':
+            return stream_ndjson_events(_run_items_import(rows))
+
+        return jsonify(consume_import_events(_run_items_import(rows)))
+    except Exception as e:
+        print(e)
+        return internal_error(e)
 
 
 @app.route('/api/items/export', methods=['GET'])
@@ -1114,7 +1346,16 @@ def resolve_payment_schema(cur):
         'allocation_created_col': allocation_created_col
     }, None
 
-def recompute_customer_allocations(cur, customer_id, schema):
+def recompute_customers_allocations_bulk(cur, customer_ids, schema):
+    normalized_cids = list({str(cid) for cid in customer_ids if cid})
+    if not normalized_cids:
+        return {
+            "updatedInvoices": [],
+            "paymentAllocatedTotals": {},
+            "paymentUnallocatedTotals": {},
+            "totalUnallocatedCredit": Decimal('0'),
+        }
+
     payment_amount_col = schema['payment_amount_col']
     payment_date_col = schema['payment_date_col']
     payment_created_col = schema['payment_created_col']
@@ -1124,25 +1365,25 @@ def recompute_customer_allocations(cur, customer_id, schema):
     payment_created_order = f', {payment_created_col} ASC' if payment_created_col else ''
     cur.execute(
         f'''
-        SELECT id, {payment_amount_col} AS payment_amount
+        SELECT id, customer_id, {payment_amount_col} AS payment_amount
         FROM customer_payments
-        WHERE customer_id = %s
-        ORDER BY {payment_date_col} ASC{payment_created_order}, id ASC
+        WHERE customer_id = ANY(%s::uuid[])
+        ORDER BY customer_id ASC, {payment_date_col} ASC{payment_created_order}, id ASC
         FOR UPDATE;
         ''',
-        (str(customer_id),)
+        (normalized_cids,)
     )
     payments = fetchall_as_dicts(cur)
 
     cur.execute(
         '''
-        SELECT id, total, status
+        SELECT id, customer_id, total, amount_paid, status
         FROM invoices
-        WHERE customer_id = %s
-        ORDER BY issue_date ASC, created_at ASC, id ASC
+        WHERE customer_id = ANY(%s::uuid[])
+        ORDER BY customer_id ASC, issue_date ASC, created_at ASC, id ASC
         FOR UPDATE;
         ''',
-        (str(customer_id),)
+        (normalized_cids,)
     )
     invoices = fetchall_as_dicts(cur)
 
@@ -1151,71 +1392,110 @@ def recompute_customer_allocations(cur, customer_id, schema):
         DELETE FROM payment_allocations pa
         USING customer_payments cp
         WHERE pa.{allocation_payment_fk_col} = cp.id
-          AND cp.customer_id = %s;
+          AND cp.customer_id = ANY(%s::uuid[]);
         ''',
-        (str(customer_id),)
+        (normalized_cids,)
     )
 
-    invoice_states = []
+    payments_by_customer = {}
+    for payment in payments:
+        payments_by_customer.setdefault(str(payment['customer_id']), []).append(payment)
+
+    invoices_by_customer = {}
     for invoice in invoices:
-        invoice_states.append({
-            'id': invoice['id'],
-            'total': decimal_or_zero(invoice['total']),
-            'amount_paid': Decimal('0'),
-            'unpaid_status': 'draft' if invoice['status'] == 'draft' else 'pending'
-        })
+        invoices_by_customer.setdefault(str(invoice['customer_id']), []).append(invoice)
 
     payment_allocated_totals = {}
     payment_unallocated_totals = {}
-    invoice_idx = 0
-
-    for payment in payments:
-        payment_id = payment['id']
-        remaining_amount = decimal_or_zero(payment['payment_amount'])
-        payment_allocated_totals[payment_id] = Decimal('0')
-
-        while remaining_amount > Decimal('0') and invoice_idx < len(invoice_states):
-            invoice_state = invoice_states[invoice_idx]
-            amount_due = invoice_state['total'] - invoice_state['amount_paid']
-            if amount_due <= Decimal('0'):
-                invoice_idx += 1
-                continue
-
-            allocated_amount = min(remaining_amount, amount_due)
-            cur.execute(
-                f'''
-                INSERT INTO payment_allocations ({allocation_payment_fk_col}, invoice_id, {allocation_amount_col})
-                VALUES (%s, %s, %s);
-                ''',
-                (payment_id, invoice_state['id'], allocated_amount)
-            )
-
-            invoice_state['amount_paid'] += allocated_amount
-            payment_allocated_totals[payment_id] += allocated_amount
-            remaining_amount -= allocated_amount
-
-            if invoice_state['amount_paid'] >= invoice_state['total']:
-                invoice_idx += 1
-
-        payment_unallocated_totals[payment_id] = remaining_amount
-
+    allocations_to_insert = []
     updated_invoices = []
-    for invoice_state in invoice_states:
-        new_status = determine_invoice_status(
-            invoice_state['total'],
-            invoice_state['amount_paid'],
-            invoice_state['unpaid_status']
+    invoices_to_update = []
+
+    for cid in normalized_cids:
+        cust_payments = payments_by_customer.get(cid, [])
+        cust_invoices = invoices_by_customer.get(cid, [])
+
+        invoice_states = [
+            {
+                'id': inv['id'],
+                'total': decimal_or_zero(inv['total']),
+                'prev_amount_paid': decimal_or_zero(inv.get('amount_paid')),
+                'prev_status': inv['status'],
+                'amount_paid': Decimal('0'),
+                'unpaid_status': 'draft' if inv['status'] == 'draft' else 'pending',
+            }
+            for inv in cust_invoices
+        ]
+
+        invoice_idx = 0
+        for payment in cust_payments:
+            payment_id = payment['id']
+            remaining_amount = decimal_or_zero(payment['payment_amount'])
+            payment_allocated_totals[payment_id] = Decimal('0')
+
+            while remaining_amount > Decimal('0') and invoice_idx < len(invoice_states):
+                invoice_state = invoice_states[invoice_idx]
+                amount_due = invoice_state['total'] - invoice_state['amount_paid']
+                if amount_due <= Decimal('0'):
+                    invoice_idx += 1
+                    continue
+
+                allocated_amount = min(remaining_amount, amount_due)
+                allocations_to_insert.append((str(payment_id), str(invoice_state['id']), allocated_amount))
+
+                invoice_state['amount_paid'] += allocated_amount
+                payment_allocated_totals[payment_id] += allocated_amount
+                remaining_amount -= allocated_amount
+
+                if invoice_state['amount_paid'] >= invoice_state['total']:
+                    invoice_idx += 1
+
+            payment_unallocated_totals[payment_id] = remaining_amount
+
+        for invoice_state in invoice_states:
+            new_status = determine_invoice_status(
+                invoice_state['total'],
+                invoice_state['amount_paid'],
+                invoice_state['unpaid_status']
+            )
+            if (
+                invoice_state['prev_amount_paid'].quantize(Decimal('0.01'))
+                != invoice_state['amount_paid'].quantize(Decimal('0.01'))
+                or invoice_state['prev_status'] != new_status
+            ):
+                invoices_to_update.append((str(invoice_state['id']), invoice_state['amount_paid'], new_status))
+            updated_invoices.append({
+                "id": invoice_state['id'],
+                "status": new_status,
+                "amountPaid": invoice_state['amount_paid'],
+                "amount_paid": invoice_state['amount_paid']
+            })
+
+    if allocations_to_insert:
+        execute_values(
+            cur,
+            f'''
+            INSERT INTO payment_allocations ({allocation_payment_fk_col}, invoice_id, {allocation_amount_col})
+            VALUES %s;
+            ''',
+            allocations_to_insert,
+            page_size=500,
         )
-        cur.execute(
-            'UPDATE invoices SET amount_paid = %s, status = %s, updated_at = NOW() WHERE id = %s;',
-            (invoice_state['amount_paid'], new_status, invoice_state['id'])
+
+    if invoices_to_update:
+        execute_values(
+            cur,
+            '''
+            UPDATE invoices AS inv
+            SET amount_paid = v.amount_paid::numeric(10, 2),
+                status = v.status::invoice_status,
+                updated_at = NOW()
+            FROM (VALUES %s) AS v(id, amount_paid, status)
+            WHERE inv.id = v.id::uuid;
+            ''',
+            invoices_to_update,
+            page_size=500,
         )
-        updated_invoices.append({
-            "id": invoice_state['id'],
-            "status": new_status,
-            "amountPaid": invoice_state['amount_paid'],
-            "amount_paid": invoice_state['amount_paid']
-        })
 
     total_unallocated_credit = sum(payment_unallocated_totals.values(), Decimal('0'))
     return {
@@ -1224,6 +1504,10 @@ def recompute_customer_allocations(cur, customer_id, schema):
         "paymentUnallocatedTotals": payment_unallocated_totals,
         "totalUnallocatedCredit": total_unallocated_credit
     }
+
+
+def recompute_customer_allocations(cur, customer_id, schema):
+    return recompute_customers_allocations_bulk(cur, [customer_id], schema)
 
 def fetch_customer_payments_payload(cur, customer_id, schema):
     payment_amount_col = schema['payment_amount_col']
@@ -1789,19 +2073,17 @@ def export_invoices_bundle():
             conn.close()
 
 
-@app.route('/api/invoices/import', methods=['POST'])
-def import_invoices_bundle():
+def _run_invoices_import(invoices_input, payments_input):
     conn = None
     cur = None
     try:
-        payload = request.get_json()
-        if not isinstance(payload, dict):
-            return jsonify({'error': 'Request body must be a JSON bundle object'}), 400
-
-        invoices_input = payload.get('invoices', [])
-        payments_input = payload.get('payments', [])
-        if not isinstance(invoices_input, list) or not isinstance(payments_input, list):
-            return jsonify({'error': '"invoices" and "payments" must be arrays'}), 400
+        total_records = len(invoices_input) + len(payments_input)
+        yield ('progress', {
+            'processed': 0,
+            'total': total_records,
+            'percent': 0,
+            'message': f'Preparing {len(invoices_input)} invoice(s) and {len(payments_input)} payment(s)...',
+        })
 
         conn = get_db_connection()
         cur = conn.cursor()
@@ -1894,6 +2176,11 @@ def import_invoices_bundle():
         payments_skipped = 0
         errors = []
         affected_customer_ids = set()
+        pending_invoice_inserts = {}
+        pending_invoice_updates = {}
+        invoice_ids_to_clear_lines = set()
+        pending_line_items_by_invoice = {}
+        now_utc = datetime.utcnow()
 
         for idx, raw_inv in enumerate(invoices_input, start=1):
             if not isinstance(raw_inv, dict):
@@ -1954,50 +2241,48 @@ def import_invoices_bundle():
             total = calculate_invoice_total(normalized_items)
             raw_status = str(raw_inv.get('status') or 'pending').strip().lower()
             base_status = 'draft' if raw_status == 'draft' else 'pending'
-            created_at_val = parse_flexible_timestamp(raw_inv.get('createdAt') or raw_inv.get('created_at'))
+            created_at_val = parse_flexible_timestamp(raw_inv.get('createdAt') or raw_inv.get('created_at')) or now_utc
 
             existing_inv = existing_invoices.get(invoice_number)
             if existing_inv:
                 invoice_id = existing_inv['id']
                 previous_customer_id = existing_inv['customer_id']
-                cur.execute(
-                    '''
-                    UPDATE invoices
-                    SET customer_id = %s,
-                        issue_date = %s,
-                        total = %s,
-                        status = %s,
-                        updated_at = NOW()
-                    WHERE id = %s;
-                    ''',
-                    (customer_id, issue_date_val, total, base_status, invoice_id)
-                )
-                cur.execute('DELETE FROM line_items WHERE invoice_id = %s;', (invoice_id,))
+                if invoice_id in pending_invoice_inserts:
+                    orig_created = pending_invoice_inserts[invoice_id][6]
+                    pending_invoice_inserts[invoice_id] = (
+                        invoice_id,
+                        invoice_number,
+                        customer_id,
+                        issue_date_val,
+                        base_status,
+                        total,
+                        orig_created,
+                    )
+                else:
+                    pending_invoice_updates[invoice_id] = (
+                        invoice_id,
+                        customer_id,
+                        issue_date_val,
+                        total,
+                        base_status,
+                    )
+                    invoice_ids_to_clear_lines.add(invoice_id)
                 affected_customer_ids.add(previous_customer_id)
                 affected_customer_ids.add(customer_id)
                 existing_inv['customer_id'] = customer_id
                 existing_inv['status'] = base_status
                 invoices_updated += 1
             else:
-                if created_at_val:
-                    cur.execute(
-                        '''
-                        INSERT INTO invoices (invoice_number, customer_id, issue_date, status, total, created_at)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        RETURNING id;
-                        ''',
-                        (invoice_number, customer_id, issue_date_val, base_status, total, created_at_val)
-                    )
-                else:
-                    cur.execute(
-                        '''
-                        INSERT INTO invoices (invoice_number, customer_id, issue_date, status, total)
-                        VALUES (%s, %s, %s, %s, %s)
-                        RETURNING id;
-                        ''',
-                        (invoice_number, customer_id, issue_date_val, base_status, total)
-                    )
-                invoice_id = str(cur.fetchone()[0])
+                invoice_id = str(uuid.uuid4())
+                pending_invoice_inserts[invoice_id] = (
+                    invoice_id,
+                    invoice_number,
+                    customer_id,
+                    issue_date_val,
+                    base_status,
+                    total,
+                    created_at_val,
+                )
                 existing_invoices[invoice_number] = {
                     'id': invoice_id,
                     'customer_id': customer_id,
@@ -2006,27 +2291,31 @@ def import_invoices_bundle():
                 affected_customer_ids.add(customer_id)
                 invoices_inserted += 1
 
-            for li_idx, li in enumerate(normalized_items):
-                cur.execute(
-                    '''
-                    INSERT INTO line_items (invoice_id, item_id, description, group_name, quantity, unit_price, line_order)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s);
-                    ''',
-                    (
-                        invoice_id,
-                        li.get('itemId'),
-                        li['description'],
-                        li.get('group_name'),
-                        li['quantity'],
-                        li['unitPrice'],
-                        li_idx,
-                    )
+            pending_line_items_by_invoice[invoice_id] = [
+                (
+                    invoice_id,
+                    li.get('itemId'),
+                    li['description'],
+                    li.get('group_name'),
+                    li['quantity'],
+                    li['unitPrice'],
+                    li_idx,
                 )
+                for li_idx, li in enumerate(normalized_items)
+            ]
 
-        # Resolve payment schema & preload existing payments for idempotent import
+        insert_inv_rows = list(pending_invoice_inserts.values())
+        update_inv_rows = list(pending_invoice_updates.values())
+        all_line_items = [
+            row
+            for rows in pending_line_items_by_invoice.values()
+            for row in rows
+        ]
+
+        # Resolve payment schema & preload existing payments before calculating total work
         payment_schema, schema_error = resolve_payment_schema(cur)
         if schema_error:
-            return jsonify({'error': schema_error}), 500
+            raise ValueError(schema_error)
 
         payment_amount_col = payment_schema['payment_amount_col']
         payment_date_col = payment_schema['payment_date_col']
@@ -2048,6 +2337,14 @@ def import_invoices_bundle():
             date_str = pdate.isoformat() if hasattr(pdate, 'isoformat') else str(pdate)
             sig = (str(pcid), date_str, f'{decimal_or_zero(pamount):.2f}', (pnote or '').strip())
             existing_payment_sigs[sig] += 1
+
+        payments_to_insert = []
+        insert_cols = ['id', 'customer_id', payment_amount_col, payment_date_col]
+        if payment_note_col:
+            insert_cols.append(payment_note_col)
+        include_payment_created = bool(payment_created_col and payment_created_col != payment_date_col)
+        if include_payment_created:
+            insert_cols.append(payment_created_col)
 
         for idx, raw_pay in enumerate(payments_input, start=1):
             if not isinstance(raw_pay, dict):
@@ -2085,38 +2382,106 @@ def import_invoices_bundle():
                 payments_skipped += 1
                 continue
 
-            insert_cols = ['customer_id', payment_amount_col, payment_date_col]
-            insert_vals = [customer_id, payment_amount, payment_date_val]
-            if source_payment_id:
-                insert_cols.insert(0, 'id')
-                insert_vals.insert(0, source_payment_id)
-            if payment_note_col and note_val is not None:
-                insert_cols.append(payment_note_col)
-                insert_vals.append(note_val)
-            created_at_val = parse_flexible_timestamp(raw_pay.get('createdAt') or raw_pay.get('created_at'))
-            if payment_created_col and payment_created_col != payment_date_col and created_at_val:
-                insert_cols.append(payment_created_col)
-                insert_vals.append(created_at_val)
+            new_pid = source_payment_id or str(uuid.uuid4())
+            row_vals = [new_pid, customer_id, payment_amount, payment_date_val]
+            if payment_note_col:
+                row_vals.append(note_val)
+            if include_payment_created:
+                created_at_val = parse_flexible_timestamp(raw_pay.get('createdAt') or raw_pay.get('created_at')) or now_utc
+                row_vals.append(created_at_val)
 
-            cur.execute(
-                f'''
-                INSERT INTO customer_payments ({", ".join(insert_cols)})
-                VALUES ({", ".join(["%s"] * len(insert_cols))})
-                RETURNING id;
-                ''',
-                tuple(insert_vals)
-            )
-            inserted_pid = str(cur.fetchone()[0])
-            existing_payment_ids.add(inserted_pid)
+            payments_to_insert.append(tuple(row_vals))
+            existing_payment_ids.add(new_pid)
             affected_customer_ids.add(customer_id)
             payments_inserted += 1
 
-        # Recompute FIFO allocations and invoice paid/status for all affected customers
-        for cid in affected_customer_ids:
-            recompute_customer_allocations(cur, cid, payment_schema)
+        total_work = max(
+            len(insert_inv_rows)
+            + len(update_inv_rows)
+            + len(all_line_items)
+            + len(payments_to_insert)
+            + len(affected_customer_ids),
+            1,
+        )
+        processed = 0
+
+        if insert_inv_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                '''
+                INSERT INTO invoices (id, invoice_number, customer_id, issue_date, status, total, created_at)
+                VALUES %s;
+                ''',
+                insert_inv_rows,
+                'Adding invoices',
+                processed,
+                total_work,
+            )
+
+        if update_inv_rows:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                '''
+                UPDATE invoices AS inv
+                SET customer_id = v.customer_id::uuid,
+                    issue_date = v.issue_date::date,
+                    total = v.total::numeric(10, 2),
+                    status = v.status::invoice_status,
+                    updated_at = NOW()
+                FROM (VALUES %s) AS v(id, customer_id, issue_date, total, status)
+                WHERE inv.id = v.id::uuid;
+                ''',
+                update_inv_rows,
+                'Updating invoices',
+                processed,
+                total_work,
+            )
+
+        if invoice_ids_to_clear_lines:
+            cur.execute(
+                'DELETE FROM line_items WHERE invoice_id = ANY(%s::uuid[]);',
+                (list(invoice_ids_to_clear_lines),)
+            )
+
+        if all_line_items:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                '''
+                INSERT INTO line_items (invoice_id, item_id, description, group_name, quantity, unit_price, line_order)
+                VALUES %s;
+                ''',
+                all_line_items,
+                'Saving line items',
+                processed,
+                total_work,
+            )
+
+        if payments_to_insert:
+            processed = yield from execute_in_progress_chunks(
+                cur,
+                f'''
+                INSERT INTO customer_payments ({", ".join(insert_cols)})
+                VALUES %s;
+                ''',
+                payments_to_insert,
+                'Saving payments',
+                processed,
+                total_work,
+            )
+
+        # Recompute FIFO allocations and invoice paid/status for all affected customers in bulk
+        if affected_customer_ids:
+            yield ('progress', {
+                'processed': processed,
+                'total': total_work,
+                'percent': min(95, int((processed * 99) / max(total_work, 1))),
+                'message': f'Reconciling balances for {len(affected_customer_ids)} customer(s)...',
+            })
+            recompute_customers_allocations_bulk(cur, affected_customer_ids, payment_schema)
+            processed += len(affected_customer_ids)
 
         conn.commit()
-        return jsonify({
+        yield ('done', {
             'invoicesInserted': invoices_inserted,
             'invoicesUpdated': invoices_updated,
             'paymentsInserted': payments_inserted,
@@ -2124,16 +2489,36 @@ def import_invoices_bundle():
             'skipped': len(errors),
             'errors': errors[:20],
         })
-    except Exception as e:
+    except Exception:
         if conn:
             conn.rollback()
-        print(e)
-        return internal_error(e)
+        raise
     finally:
         if cur:
             cur.close()
         if conn:
             conn.close()
+
+
+@app.route('/api/invoices/import', methods=['POST'])
+def import_invoices_bundle():
+    try:
+        payload = request.get_json()
+        if not isinstance(payload, dict):
+            return jsonify({'error': 'Request body must be a JSON bundle object'}), 400
+
+        invoices_input = payload.get('invoices', [])
+        payments_input = payload.get('payments', [])
+        if not isinstance(invoices_input, list) or not isinstance(payments_input, list):
+            return jsonify({'error': '"invoices" and "payments" must be arrays'}), 400
+
+        if request.args.get('stream') == '1':
+            return stream_ndjson_events(_run_invoices_import(invoices_input, payments_input))
+
+        return jsonify(consume_import_events(_run_invoices_import(invoices_input, payments_input)))
+    except Exception as e:
+        print(e)
+        return internal_error(e)
 
 @app.route('/api/invoices', methods=['POST'])
 def create_invoice():

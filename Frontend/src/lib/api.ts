@@ -17,7 +17,7 @@ import type {
 } from "./types";
 
 export const useApi = () => {
-  const { showLoader, hideLoader } = useLoader();
+  const { showLoader, setLoaderProgress, hideLoader } = useLoader();
   const { enabled } = useKillSwitch();
 
   const wrapApi = async <T>(name: string, fn: () => Promise<T>, safeDefault?: T): Promise<T> => {
@@ -28,6 +28,94 @@ export const useApi = () => {
         return safeDefault as T;
       }
       return await fn();
+    } catch (error) {
+      console.error(`[useApi Error in ${name}]:`, error);
+      throw error;
+    } finally {
+      hideLoader();
+    }
+  };
+
+  const runStreamingImport = async <T>(
+    name: string,
+    target: "items" | "customers" | "invoices",
+    payload: unknown,
+    initialMessage: string,
+    safeDefault: T
+  ): Promise<T> => {
+    showLoader({ percent: 0, message: initialMessage });
+    try {
+      if (enabled) {
+        console.warn(`[useApi] Safe mode active. Skipping ${name}.`);
+        return safeDefault;
+      }
+
+      const res = await fetch(`/api/import/${target}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || `Import failed with status ${res.status}`);
+      }
+
+      if (!res.body) {
+        throw new Error("Streaming response body was not available.");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalResult: T | undefined;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const event = JSON.parse(trimmed);
+          if (event.type === "progress") {
+            setLoaderProgress({
+              percent: Number(event.percent ?? 0),
+              message: event.message,
+              processed: event.processed,
+              total: event.total,
+            });
+          } else if (event.type === "done") {
+            setLoaderProgress({
+              percent: 100,
+              message: "Import complete!",
+            });
+            finalResult = event.result as T;
+          } else if (event.type === "error") {
+            throw new Error(event.error || "Import failed");
+          }
+        }
+      }
+
+      const trailing = buffer.trim();
+      if (trailing) {
+        const event = JSON.parse(trailing);
+        if (event.type === "done") {
+          finalResult = event.result as T;
+        } else if (event.type === "error") {
+          throw new Error(event.error || "Import failed");
+        }
+      }
+
+      if (finalResult === undefined) {
+        throw new Error("Import ended without a completion result.");
+      }
+
+      return finalResult;
     } catch (error) {
       console.error(`[useApi Error in ${name}]:`, error);
       throw error;
@@ -103,18 +191,22 @@ export const useApi = () => {
   };
 
   const importItems = async (items: serverActions.CsvImportItemPayload[]) => {
-    return wrapApi(
+    return runStreamingImport<serverActions.CsvImportResult>(
       "importItems",
-      () => serverActions.importItems(items),
-      { inserted: 0, updated: 0, skipped: 0, errors: [] } as serverActions.CsvImportResult
+      "items",
+      { items },
+      `Starting import of ${items.length} item(s)...`,
+      { inserted: 0, updated: 0, skipped: 0, errors: [] }
     );
   };
 
   const importCustomers = async (customers: serverActions.CsvImportCustomerPayload[]) => {
-    return wrapApi(
+    return runStreamingImport<serverActions.CsvImportResult>(
       "importCustomers",
-      () => serverActions.importCustomers(customers),
-      { inserted: 0, updated: 0, skipped: 0, errors: [] } as serverActions.CsvImportResult
+      "customers",
+      { customers },
+      `Starting import of ${customers.length} customer(s)...`,
+      { inserted: 0, updated: 0, skipped: 0, errors: [] }
     );
   };
 
@@ -143,9 +235,11 @@ export const useApi = () => {
   };
 
   const importInvoicesBundle = async (bundle: InvoiceExportBundle) => {
-    return wrapApi(
+    return runStreamingImport<InvoiceImportResult>(
       "importInvoicesBundle",
-      () => serverActions.importInvoicesBundle(bundle),
+      "invoices",
+      bundle,
+      `Starting import of ${bundle.invoices.length} invoice(s)...`,
       {
         invoicesInserted: 0,
         invoicesUpdated: 0,
@@ -153,7 +247,7 @@ export const useApi = () => {
         paymentsSkipped: 0,
         skipped: 0,
         errors: [],
-      } as InvoiceImportResult
+      }
     );
   };
 

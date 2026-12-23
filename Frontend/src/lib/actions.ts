@@ -2,7 +2,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { auth0 } from "./auth0";
+import { API_BASE_URL, backendFetch } from "./backend-server";
 import type {
   Invoice,
   Customer,
@@ -20,47 +20,6 @@ import type {
   InvoiceExportBundle,
   InvoiceImportResult,
 } from "./types";
-
-const resolveApiBaseUrl = (): string => {
-  const raw =
-    process.env.BACKEND_API_URL?.trim() ||
-    process.env.NEXT_PUBLIC_API_URL?.trim() ||
-    "http://backend:5001/api";
-  const normalized = raw.replace(/\/+$/, "");
-  return normalized.endsWith("/api") ? normalized : `${normalized}/api`;
-};
-
-const API_BASE_URL = resolveApiBaseUrl();
-
-const getBackendHeaders = (extraHeaders?: HeadersInit): Headers => {
-  const headers = new Headers(extraHeaders);
-  const apiSecret = process.env.BACKEND_API_SECRET?.trim();
-  if (apiSecret) {
-    headers.set("X-API-Key", apiSecret);
-  }
-  return headers;
-};
-
-async function requireAuthSession(): Promise<void> {
-  if (!auth0) {
-    return;
-  }
-  const session = await auth0.getSession();
-  if (!session) {
-    throw new Error("Unauthorized");
-  }
-}
-
-async function backendFetch(
-  targetUrl: string,
-  init: RequestInit = {}
-): Promise<Response> {
-  await requireAuthSession();
-  return fetch(targetUrl, {
-    ...init,
-    headers: getBackendHeaders(init.headers),
-  });
-}
 
 const toNumber = (value: unknown): number => {
   const parsed = Number(value);

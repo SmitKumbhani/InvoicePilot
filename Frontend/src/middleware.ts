@@ -14,6 +14,9 @@ export async function middleware(request: NextRequest) {
 
   const session = await auth0.getSession(request);
   if (!session) {
+    if (request.nextUrl.pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const returnTo = `${request.nextUrl.pathname}${request.nextUrl.search}`;
     const loginUrl = new URL("/auth/login", request.url);
     loginUrl.searchParams.set("returnTo", returnTo);

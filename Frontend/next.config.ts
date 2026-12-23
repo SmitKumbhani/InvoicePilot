@@ -34,6 +34,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     serverActions: {
+      bodySizeLimit: '10mb',
       allowedOrigins: [
         'crmrwtc4-9002.inc1.devtunnels.ms',
         'localhost:9002',
