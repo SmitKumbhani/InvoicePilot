@@ -236,6 +236,22 @@ const normalizeSingleCustomerPayment = (
   return matchedPayment;
 };
 
+const extractBackendErrorMessage = async (
+  res: Response,
+  fallback: string
+): Promise<string> => {
+  const body = await res.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return `${fallback} (HTTP ${res.status})`;
+  }
+  const err = typeof body.error === "string" ? body.error.trim() : "";
+  const msg = typeof body.message === "string" ? body.message.trim() : "";
+  if (err && msg && err !== msg) {
+    return `${err}: ${msg}`;
+  }
+  return msg || err || `${fallback} (HTTP ${res.status})`;
+};
+
 export async function getInvoices(
   status?: "all" | Invoice["status"],
   customerId?: string
@@ -369,8 +385,7 @@ export async function createCustomerPayment(
   });
 
   if (!res.ok) {
-    const errorBody = await res.json().catch(() => null);
-    throw new Error(errorBody?.error || "Failed to create customer payment");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to create customer payment"));
   }
 
   revalidatePath("/");
@@ -419,8 +434,7 @@ export async function updateCustomerPayment(
   }
 
   if (!res.ok) {
-    const errorBody = await res.json().catch(() => null);
-    throw new Error(errorBody?.error || "Failed to update customer payment");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to update customer payment"));
   }
 
   revalidatePath("/");
@@ -456,8 +470,7 @@ export async function deleteCustomerPayment(
   }
 
   if (!res.ok) {
-    const errorBody = await res.json().catch(() => null);
-    throw new Error(errorBody?.error || "Failed to delete customer payment");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to delete customer payment"));
   }
 
   revalidatePath("/");
@@ -539,8 +552,7 @@ export async function importItems(items: CsvImportItemPayload[]): Promise<CsvImp
   });
 
   if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    throw new Error(errBody?.error || "Failed to import items");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to import items"));
   }
 
   revalidatePath("/items");
@@ -567,8 +579,7 @@ export async function importCustomers(
   });
 
   if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    throw new Error(errBody?.error || "Failed to import customers");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to import customers"));
   }
 
   revalidatePath("/customers");
@@ -675,8 +686,7 @@ export async function importInvoicesBundle(
   });
 
   if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    throw new Error(errBody?.error || "Failed to import invoices");
+    throw new Error(await extractBackendErrorMessage(res, "Failed to import invoices"));
   }
 
   revalidatePath("/");

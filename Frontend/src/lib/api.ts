@@ -124,8 +124,8 @@ export const useApi = () => {
     }
   };
 
-  const getInvoices = async (status?: "all" | Invoice["status"]) => {
-    return wrapApi("getInvoices", () => serverActions.getInvoices(status), [] as Invoice[]);
+  const getInvoices = async (status?: "all" | Invoice["status"], customerId?: string) => {
+    return wrapApi("getInvoices", () => serverActions.getInvoices(status, customerId), [] as Invoice[]);
   };
 
   const getInvoiceById = async (invoiceId: string) => {
@@ -152,8 +152,15 @@ export const useApi = () => {
     return wrapApi("updateInvoice", () => serverActions.updateInvoice(invoiceId, invoiceData), { status: "Safe mode active" });
   };
 
-  const createCustomerPayment = async (paymentData: CreateCustomerPaymentInput) => {
-    return wrapApi("createCustomerPayment", () => serverActions.createCustomerPayment(paymentData), { status: "Safe mode active" } as any);
+  const createCustomerPayment = async (
+    customerId: string,
+    paymentData: CreateCustomerPaymentInput
+  ) => {
+    return wrapApi(
+      "createCustomerPayment",
+      () => serverActions.createCustomerPayment(customerId, paymentData),
+      { status: "Safe mode active" } as any
+    );
   };
 
   const getCustomerPayments = async (customerId: string) => {
