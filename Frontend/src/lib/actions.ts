@@ -2,6 +2,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { auth0 } from "./auth0";
 import type {
   Invoice,
   Customer,
@@ -18,7 +19,46 @@ import type {
   SaleItem,
 } from "./types";
 
-const API_BASE_URL = "http://backend:5001/api";
+const resolveApiBaseUrl = (): string => {
+  const raw =
+    process.env.BACKEND_API_URL?.trim() ||
+    process.env.NEXT_PUBLIC_API_URL?.trim() ||
+    "http://backend:5001/api";
+  const normalized = raw.replace(/\/+$/, "");
+  return normalized.endsWith("/api") ? normalized : `${normalized}/api`;
+};
+
+const API_BASE_URL = resolveApiBaseUrl();
+
+const getBackendHeaders = (extraHeaders?: HeadersInit): Headers => {
+  const headers = new Headers(extraHeaders);
+  const apiSecret = process.env.BACKEND_API_SECRET?.trim();
+  if (apiSecret) {
+    headers.set("X-API-Key", apiSecret);
+  }
+  return headers;
+};
+
+async function requireAuthSession(): Promise<void> {
+  if (!auth0) {
+    return;
+  }
+  const session = await auth0.getSession();
+  if (!session) {
+    throw new Error("Unauthorized");
+  }
+}
+
+async function backendFetch(
+  targetUrl: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  await requireAuthSession();
+  return fetch(targetUrl, {
+    ...init,
+    headers: getBackendHeaders(init.headers),
+  });
+}
 
 const toNumber = (value: unknown): number => {
   const parsed = Number(value);
@@ -243,7 +283,7 @@ export async function getInvoices(
   if (customerId) {
     url.searchParams.append("customerId", customerId);
   }
-  const res = await fetch(url.toString());
+  const res = await backendFetch(url.toString());
   if (!res.ok) {
     throw new Error("Failed to fetch invoices");
   }
@@ -272,7 +312,7 @@ export async function getInvoices(
 }
 
 export async function getInvoiceById(invoiceId: string): Promise<Invoice | undefined> {
-  const res = await fetch(`${API_BASE_URL}/invoices/${invoiceId}`);
+  const res = await backendFetch(`${API_BASE_URL}/invoices/${invoiceId}`);
   if (!res.ok) {
     return undefined;
   }
@@ -282,7 +322,7 @@ export async function getInvoiceById(invoiceId: string): Promise<Invoice | undef
 }
 
 export async function getCustomers(): Promise<Customer[]> {
-  const res = await fetch(`${API_BASE_URL}/customers`);
+  const res = await backendFetch(`${API_BASE_URL}/customers`);
   if (!res.ok) {
     throw new Error("Failed to fetch customers");
   }
@@ -290,7 +330,7 @@ export async function getCustomers(): Promise<Customer[]> {
 }
 
 export async function getItems(): Promise<Item[]> {
-  const res = await fetch(`${API_BASE_URL}/items`, { cache: "no-store" });
+  const res = await backendFetch(`${API_BASE_URL}/items`, { cache: "no-store" });
   if (!res.ok) {
     throw new Error("Failed to fetch items");
   }
@@ -302,7 +342,7 @@ export async function getItemPriceHistory(
   itemId: string,
   customerId: string
 ): Promise<PriceHistoryEntry[]> {
-  const res = await fetch(`${API_BASE_URL}/items/${itemId}/history?customerId=${customerId}`);
+  const res = await backendFetch(`${API_BASE_URL}/items/${itemId}/history?customerId=${customerId}`);
   if (!res.ok) {
     return [];
   }
@@ -314,7 +354,7 @@ export async function getItemPriceHistory(
 export async function createInvoice(
   invoiceData: InvoiceUpsertInput
 ) {
-  const res = await fetch(`${API_BASE_URL}/invoices`, {
+  const res = await backendFetch(`${API_BASE_URL}/invoices`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -335,7 +375,7 @@ export async function updateInvoice(
   invoiceId: string,
   invoiceData: InvoiceUpsertInput
 ): Promise<Invoice> {
-  const res = await fetch(`${API_BASE_URL}/invoices/${invoiceId}`, {
+  const res = await backendFetch(`${API_BASE_URL}/invoices/${invoiceId}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -359,7 +399,7 @@ export async function createCustomerPayment(
   customerId: string,
   paymentData: CreateCustomerPaymentInput
 ): Promise<CustomerPayment> {
-  const res = await fetch(`${API_BASE_URL}/customers/${customerId}/payments`, {
+  const res = await backendFetch(`${API_BASE_URL}/customers/${customerId}/payments`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -382,7 +422,7 @@ export async function createCustomerPayment(
 export async function getCustomerPayments(
   customerId: string
 ): Promise<CustomerPaymentsResponse> {
-  const res = await fetch(`${API_BASE_URL}/customers/${customerId}/payments`);
+  const res = await backendFetch(`${API_BASE_URL}/customers/${customerId}/payments`);
   if (!res.ok) {
     throw new Error("Failed to fetch customer payments");
   }
@@ -400,14 +440,14 @@ export async function updateCustomerPayment(
   const updateHeaders = {
     "Content-Type": "application/json",
   };
-  let res = await fetch(`${paymentsBaseUrl}/${paymentId}`, {
+  let res = await backendFetch(`${paymentsBaseUrl}/${paymentId}`, {
     method: "PUT",
     headers: updateHeaders,
     body: JSON.stringify(paymentData),
   });
 
   if (!res.ok && (res.status === 404 || res.status === 405)) {
-    res = await fetch(paymentsBaseUrl, {
+    res = await backendFetch(paymentsBaseUrl, {
       method: "PUT",
       headers: updateHeaders,
       body: JSON.stringify({
@@ -434,18 +474,18 @@ export async function deleteCustomerPayment(
   paymentId: string
 ): Promise<{ success: true }> {
   const paymentsBaseUrl = `${API_BASE_URL}/customers/${customerId}/payments`;
-  let res = await fetch(`${paymentsBaseUrl}/${paymentId}`, {
+  let res = await backendFetch(`${paymentsBaseUrl}/${paymentId}`, {
     method: "DELETE",
   });
 
   if (!res.ok && (res.status === 404 || res.status === 405)) {
-    res = await fetch(`${paymentsBaseUrl}?paymentId=${encodeURIComponent(paymentId)}`, {
+    res = await backendFetch(`${paymentsBaseUrl}?paymentId=${encodeURIComponent(paymentId)}`, {
       method: "DELETE",
     });
   }
 
   if (!res.ok && (res.status === 404 || res.status === 405)) {
-    res = await fetch(paymentsBaseUrl, {
+    res = await backendFetch(paymentsBaseUrl, {
       method: "DELETE",
       headers: {
         "Content-Type": "application/json",
@@ -471,7 +511,7 @@ export async function createItem(itemData: {
   purchasePrice?: number;
   group_name?: string;
 }) {
-  const res = await fetch(`${API_BASE_URL}/items`, {
+  const res = await backendFetch(`${API_BASE_URL}/items`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -495,7 +535,7 @@ export async function updateItem(itemId: string, itemData: {
     purchasePrice?: number;
     group_name?: string;
 }) {
-    const res = await fetch(`${API_BASE_URL}/items/${itemId}`, {
+    const res = await backendFetch(`${API_BASE_URL}/items/${itemId}`, {
         method: 'PUT',
         headers: {
             'Content-Type': 'application/json',
@@ -529,7 +569,7 @@ export type CsvImportResult = {
 };
 
 export async function importItems(items: CsvImportItemPayload[]): Promise<CsvImportResult> {
-  const res = await fetch(`${API_BASE_URL}/items/import`, {
+  const res = await backendFetch(`${API_BASE_URL}/items/import`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -553,7 +593,7 @@ export async function createCustomer(customerData: {
   name: string;
   phone: string;
 }) {
-  const res = await fetch(`${API_BASE_URL}/customers`, {
+  const res = await backendFetch(`${API_BASE_URL}/customers`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -575,7 +615,7 @@ export async function updateCustomer(customerId: string, customerData: {
   name: string;
   phone: string;
 }) {
-  const res = await fetch(`${API_BASE_URL}/customers/${customerId}`, {
+  const res = await backendFetch(`${API_BASE_URL}/customers/${customerId}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -595,7 +635,7 @@ export async function updateCustomer(customerId: string, customerData: {
 }
 
 export async function deleteCustomer(customerId: string) {
-  const res = await fetch(`${API_BASE_URL}/customers/${customerId}`, {
+  const res = await backendFetch(`${API_BASE_URL}/customers/${customerId}`, {
     method: 'DELETE',
   });
 
@@ -610,7 +650,7 @@ export async function deleteCustomer(customerId: string) {
 }
 
 export async function deleteInvoice(invoiceId: string) {
-  const res = await fetch(`${API_BASE_URL}/invoices/${invoiceId}`, {
+  const res = await backendFetch(`${API_BASE_URL}/invoices/${invoiceId}`, {
     method: 'DELETE',
   });
 
@@ -625,7 +665,7 @@ export async function deleteInvoice(invoiceId: string) {
 }
 
 export async function getSales(): Promise<SaleItem[]> {
-  const res = await fetch(`${API_BASE_URL}/sales`, { cache: 'no-store' });
+  const res = await backendFetch(`${API_BASE_URL}/sales`, { cache: 'no-store' });
   if (!res.ok) {
     throw new Error("Failed to fetch sales");
   }
@@ -643,7 +683,7 @@ export async function searchCustomers(query: string): Promise<Customer[]> {
   try {
     const url = new URL(`${API_BASE_URL}/customers/search`);
     if (q) url.searchParams.append("q", q);
-    const res = await fetch(url.toString(), { cache: "no-store" });
+    const res = await backendFetch(url.toString(), { cache: "no-store" });
     if (res.ok) {
       const payload = await res.json();
       return Array.isArray(payload) ? payload.map(normalizeItem) : [];
@@ -655,7 +695,7 @@ export async function searchCustomers(query: string): Promise<Customer[]> {
 
   // Fallback to /customers
   try {
-    const res = await fetch(`${API_BASE_URL}/customers`, { cache: "no-store" });
+    const res = await backendFetch(`${API_BASE_URL}/customers`, { cache: "no-store" });
     if (res.ok) {
       const allCustomers: Customer[] = await res.json();
       const lower = q.toLowerCase();
@@ -685,7 +725,7 @@ export async function searchItems(query: string, group?: string): Promise<Item[]
     const url = new URL(`${API_BASE_URL}/items/search`);
     if (q) url.searchParams.append("q", q);
     if (g) url.searchParams.append("group", g);
-    const res = await fetch(url.toString(), { cache: "no-store" });
+    const res = await backendFetch(url.toString(), { cache: "no-store" });
     if (res.ok) {
       const payload = await res.json();
       return Array.isArray(payload) ? payload.map(normalizeItem) : [];
@@ -697,7 +737,7 @@ export async function searchItems(query: string, group?: string): Promise<Item[]
 
   // Fallback to /items
   try {
-    const res = await fetch(`${API_BASE_URL}/items`, { cache: "no-store" });
+    const res = await backendFetch(`${API_BASE_URL}/items`, { cache: "no-store" });
     if (res.ok) {
       const rawItems = await res.json();
       const allItems: Item[] = Array.isArray(rawItems) ? rawItems.map(normalizeItem) : [];
@@ -723,7 +763,7 @@ export async function searchItems(query: string, group?: string): Promise<Item[]
 
 export async function getItemGroups(): Promise<string[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/items/groups`, { cache: "no-store" });
+    const res = await backendFetch(`${API_BASE_URL}/items/groups`, { cache: "no-store" });
     if (res.ok) {
       const groups = await res.json();
       if (Array.isArray(groups) && groups.length > 0) {
@@ -738,7 +778,7 @@ export async function getItemGroups(): Promise<string[]> {
 
   // Fallback to /items which is guaranteed to exist on all backend versions
   try {
-    const res = await fetch(`${API_BASE_URL}/items`, { cache: "no-store" });
+    const res = await backendFetch(`${API_BASE_URL}/items`, { cache: "no-store" });
     if (res.ok) {
       const items = await res.json();
       const groups = Array.from(

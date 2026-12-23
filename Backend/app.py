@@ -1,10 +1,12 @@
 import csv
+import hmac
 import io
 import os
 import re
 import time
 from datetime import date
 from threading import Lock
+from urllib.parse import urlparse
 from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 import psycopg2
@@ -21,6 +23,17 @@ payment_schema_migration_complete = False
 payment_schema_migration_last_attempt = 0.0
 item_schema_migration_complete = False
 item_schema_migration_last_attempt = 0.0
+
+@app.before_request
+def verify_backend_api_secret():
+    if request.method == 'OPTIONS':
+        return None
+    expected_secret = os.environ.get('BACKEND_API_SECRET', '').strip()
+    if not expected_secret:
+        return None
+    provided_secret = request.headers.get('X-API-Key', '').strip()
+    if not provided_secret or not hmac.compare_digest(provided_secret, expected_secret):
+        return jsonify({'error': 'Unauthorized'}), 401
 
 @app.before_request
 def log_request_info():
@@ -286,6 +299,27 @@ def run_startup_migrations():
 
 # --- Database Connection ---
 def get_db_connection():
+    database_url = next(
+        (
+            os.environ.get(key, '').strip()
+            for key in (
+                'INVOICE_PILOT_DATABASE_URL_POOLED',
+                'INVOICE_PILOT_POSTGRES_URL',
+                'INVOICE_PILOT_DATABASE_URL',
+                'DATABASE_URL',
+                'POSTGRES_URL',
+            )
+            if os.environ.get(key, '').strip()
+        ),
+        None,
+    )
+    if database_url:
+        parsed = urlparse(database_url)
+        if 'sslmode=' not in database_url and parsed.hostname not in ('localhost', '127.0.0.1', 'database'):
+            sep = '&' if '?' in database_url else '?'
+            database_url = f"{database_url}{sep}sslmode=require"
+        return psycopg2.connect(database_url)
+
     conn = psycopg2.connect(
         host=os.environ.get('DB_HOST', 'localhost'),
         database=os.environ.get('DB_NAME', 'postgres'),

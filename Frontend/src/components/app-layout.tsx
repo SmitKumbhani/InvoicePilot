@@ -19,15 +19,27 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-export function AppLayout({ children }: { children: React.ReactNode }) {
+export function AppLayout({
+  children,
+  authEnabled = false,
+}: {
+  children: React.ReactNode;
+  authEnabled?: boolean;
+}) {
   return (
     <KillSwitchProvider>
-      <AppLayoutShell>{children}</AppLayoutShell>
+      <AppLayoutShell authEnabled={authEnabled}>{children}</AppLayoutShell>
     </KillSwitchProvider>
   );
 }
 
-function AppLayoutShell({ children }: { children: React.ReactNode }) {
+function AppLayoutShell({
+  children,
+  authEnabled,
+}: {
+  children: React.ReactNode;
+  authEnabled: boolean;
+}) {
   const { isLoading } = useLoader();
   const { enabled } = useKillSwitch();
 
@@ -38,7 +50,7 @@ function AppLayoutShell({ children }: { children: React.ReactNode }) {
         <AppSidebar />
       </Sidebar>
       <div className="flex flex-1 flex-col">
-        <AppHeader />
+        <AppHeader authEnabled={authEnabled} />
         <SidebarInset>
           <main className="flex-1 p-4 md:p-6">
             {enabled ? <SafeModePlaceholder /> : children}

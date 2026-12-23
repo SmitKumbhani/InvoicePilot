@@ -2,7 +2,7 @@ import type {NextConfig} from 'next';
 
 const nextConfig: NextConfig = {
   /* config options here */
-  output: 'standalone',
+  ...(process.env.VERCEL ? {} : { output: 'standalone' }),
   devIndicators: false,
   typescript: {
     ignoreBuildErrors: true,
@@ -34,7 +34,12 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     serverActions: {
-      allowedOrigins: ['crmrwtc4-9002.inc1.devtunnels.ms', 'localhost:9002'],
+      allowedOrigins: [
+        'crmrwtc4-9002.inc1.devtunnels.ms',
+        'localhost:9002',
+        '*.vercel.app',
+        ...(process.env.VERCEL_URL ? [process.env.VERCEL_URL] : []),
+      ],
     },
   },
 };

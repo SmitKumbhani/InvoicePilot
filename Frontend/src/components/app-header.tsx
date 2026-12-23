@@ -1,7 +1,7 @@
 "use client";
 
-import { Bird, PanelLeft } from "lucide-react";
-import { useRef, type MouseEvent } from "react";
+import { Bird, LogOut, PanelLeft } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -9,12 +9,41 @@ import { PlaceHolderImages } from "@/lib/placeholder-images";
 import Link from "next/link";
 import { useKillSwitch } from "./kill-switch-context";
 
-export function AppHeader() {
+type AuthProfile = {
+  name?: string;
+  email?: string;
+  picture?: string;
+};
+
+export function AppHeader({ authEnabled = false }: { authEnabled?: boolean }) {
   const PROFILE_DOUBLE_CLICK_WINDOW_MS = 450;
   const { isMobile, toggleSidebar } = useSidebar();
   const { enabled, setEnabled, pushRestoreStep } = useKillSwitch();
   const userAvatar = PlaceHolderImages.find((img) => img.id === "user-avatar");
   const lastProfileClickAtRef = useRef(0);
+  const [profile, setProfile] = useState<AuthProfile | null>(null);
+
+  useEffect(() => {
+    if (!authEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    fetch("/auth/profile", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setProfile(data);
+        }
+      })
+      .catch(() => {
+        // Ignore transient profile fetch errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authEnabled]);
 
   const captureRestoreClick = (event: MouseEvent) => {
     if (!enabled) {
@@ -71,19 +100,42 @@ export function AppHeader() {
             <span className="text-lg" onDoubleClick={captureRestoreDoubleClick}>InvoicePilot</span>
         </Link>
 
-        <Button
-          variant="outline"
-          size="icon"
-          className="overflow-hidden rounded-full select-none"
-          onClick={handleProfileClick}
-          title="Settings"
-          aria-label="Settings"
-        >
-          <Avatar>
-            {userAvatar && <AvatarImage src={userAvatar.imageUrl} alt="User Avatar" draggable={false} />}
-            <AvatarFallback>U</AvatarFallback>
-          </Avatar>
-        </Button>
+        <div className="flex items-center gap-3">
+          {authEnabled && profile && (
+            <span className="hidden text-sm text-muted-foreground sm:inline">
+              {profile.name || profile.email}
+            </span>
+          )}
+          <Button
+            variant="outline"
+            size="icon"
+            className="overflow-hidden rounded-full select-none"
+            onClick={handleProfileClick}
+            title={profile?.email || "Settings"}
+            aria-label="Settings"
+          >
+            <Avatar>
+              {(profile?.picture || userAvatar?.imageUrl) && (
+                <AvatarImage
+                  src={profile?.picture || userAvatar?.imageUrl}
+                  alt={profile?.name || "User Avatar"}
+                  draggable={false}
+                />
+              )}
+              <AvatarFallback>
+                {(profile?.name || profile?.email || "U").slice(0, 1).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </Button>
+          {authEnabled && (
+            <Button variant="outline" size="sm" asChild>
+              <a href="/auth/logout" title="Log out">
+                <LogOut className="h-4 w-4" />
+                <span className="hidden sm:inline">Logout</span>
+              </a>
+            </Button>
+          )}
+        </div>
       </div>
     </header>
   );

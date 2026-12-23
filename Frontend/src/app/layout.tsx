@@ -4,6 +4,7 @@ import "./globals.css";
 import { AppLayout } from "@/components/app-layout";
 import { Toaster } from "@/components/ui/toaster";
 import { LoaderProvider } from "@/hooks/use-loader";
+import { isAuth0Configured } from "@/lib/auth0";
 
 const ptSans = PT_Sans({
   subsets: ["latin"],
@@ -27,7 +28,7 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body className={`${ptSans.variable} font-body antialiased`}>
         <LoaderProvider>
-          <AppLayout>{children}</AppLayout>
+          <AppLayout authEnabled={isAuth0Configured}>{children}</AppLayout>
           <Toaster />
         </LoaderProvider>
       </body>
