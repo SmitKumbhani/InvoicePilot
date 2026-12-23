@@ -103,7 +103,7 @@ choice /C YN /M "Rebuild and restart database, backend, and frontend containers 
 if errorlevel 2 goto :done
 if errorlevel 1 (
   cd /d "%APP_DIR%"
-  docker compose up -d --build database backend frontend
+  docker compose up -d --build --renew-anon-volumes database backend frontend
   if errorlevel 1 (
     echo [WARN] Docker rebuild failed. Make sure Docker Desktop is running, or run start-lan-windows.bat.
   )

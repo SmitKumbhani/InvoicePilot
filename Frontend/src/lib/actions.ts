@@ -507,39 +507,6 @@ export async function deleteCustomerPayment(
   return { success: true };
 }
 
-export async function exportInvoicesBundle(): Promise<InvoiceExportBundle> {
-  const res = await backendFetch(`${API_BASE_URL}/invoices/export`, {
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error("Failed to export invoices");
-  }
-  return res.json();
-}
-
-export async function importInvoicesBundle(
-  bundle: InvoiceExportBundle
-): Promise<InvoiceImportResult> {
-  const res = await backendFetch(`${API_BASE_URL}/invoices/import`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(bundle),
-  });
-
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    throw new Error(errBody?.error || "Failed to import invoices");
-  }
-
-  revalidatePath("/");
-  revalidatePath("/customers");
-  revalidatePath("/dashboard");
-
-  return res.json();
-}
-
 export async function createItem(itemData: {
   name: string;
   price: number;
@@ -710,39 +677,6 @@ export async function deleteCustomer(customerId: string) {
   revalidatePath("/");
   
   return { success: true };
-}
-
-export async function exportInvoicesBundle(): Promise<InvoiceExportBundle> {
-  const res = await backendFetch(`${API_BASE_URL}/invoices/export`, {
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error("Failed to export invoices");
-  }
-  return res.json();
-}
-
-export async function importInvoicesBundle(
-  bundle: InvoiceExportBundle
-): Promise<InvoiceImportResult> {
-  const res = await backendFetch(`${API_BASE_URL}/invoices/import`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(bundle),
-  });
-
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    throw new Error(errBody?.error || "Failed to import invoices");
-  }
-
-  revalidatePath("/");
-  revalidatePath("/customers");
-  revalidatePath("/dashboard");
-
-  return res.json();
 }
 
 export async function deleteInvoice(invoiceId: string) {
