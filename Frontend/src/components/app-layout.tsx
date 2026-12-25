@@ -2,6 +2,7 @@
 
 import { SidebarProvider, Sidebar, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "./app-sidebar";
+import { NavigationProgress } from "./navigation-progress";
 import { AppHeader } from "./app-header";
 import { useLoader } from "@/hooks/use-loader";
 import LoadingOverlay from "./loading-overlay";
@@ -45,6 +46,7 @@ function AppLayoutShell({
 
   return (
     <SidebarProvider>
+      <NavigationProgress />
       <LoadingOverlay isLoading={isLoading} />
       <Sidebar>
         <AppSidebar />
