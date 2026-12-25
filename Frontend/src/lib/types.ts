@@ -35,6 +35,7 @@ export type Invoice = {
   lineItems: LineItem[];
   total: number;
   amountPaid: number;
+  previousBalanceDue?: number;
   createdAt?: string | Date;
   updatedAt?: string | Date;
 };

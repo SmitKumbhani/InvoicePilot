@@ -76,6 +76,9 @@ const normalizeInvoice = (invoice: any): Invoice => {
       : [],
     total: toNumber(invoice.total),
     amountPaid: toNumber(invoice.amountPaid ?? invoice.amount_paid),
+    previousBalanceDue: toOptionalNumber(
+      invoice.previousBalanceDue ?? invoice.previous_balance_due
+    ),
     createdAt: invoice.createdAt ?? invoice.created_at,
     updatedAt: invoice.updatedAt ?? invoice.updated_at,
   };
@@ -304,6 +307,35 @@ export async function getCustomers(): Promise<Customer[]> {
     throw new Error("Failed to fetch customers");
   }
   return res.json();
+}
+
+export type CustomerCredit = {
+  customerId: string;
+  customerCredit: number;
+};
+
+/**
+ * Bulk credit lookup for all customers in one backend call, replacing
+ * one getCustomerPayments() request per customer.
+ */
+export async function getCustomerCredits(): Promise<CustomerCredit[]> {
+  const res = await backendFetch(`${API_BASE_URL}/customers/credits`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error("Failed to fetch customer credits");
+  }
+  const payload = await res.json();
+  if (!Array.isArray(payload)) {
+    return [];
+  }
+  return payload.map((entry: any) => ({
+    customerId: String(entry.customerId ?? entry.customer_id ?? ""),
+    customerCredit: Math.max(
+      toNumber(entry.customerCredit ?? entry.customer_credit),
+      0
+    ),
+  }));
 }
 
 export async function getItems(): Promise<Item[]> {

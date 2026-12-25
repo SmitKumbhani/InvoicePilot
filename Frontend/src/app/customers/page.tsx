@@ -1,37 +1,57 @@
-import { getCustomers, getInvoices, getCustomerPayments } from "@/lib/actions";
+import {
+  getCustomers,
+  getInvoices,
+  getCustomerCredits,
+  getCustomerPayments,
+  type CustomerCredit,
+} from "@/lib/actions";
 import CustomersPageClient from "./customers-page-client";
 
 export const dynamic = "force-dynamic";
 
-export default async function CustomersPage() {
-  const [customerList, invoiceList] = await Promise.all([
-    getCustomers(),
-    getInvoices(),
-  ]);
-
-  const customerCredits = await Promise.all(
-    customerList.map(async (customer) => {
+/**
+ * Fallback used only if the bulk credits endpoint is unavailable
+ * (e.g. frontend deployed before the backend): the old per-customer
+ * payments lookup.
+ */
+async function fetchCustomerCreditsFallback(
+  customerIds: string[]
+): Promise<CustomerCredit[]> {
+  return Promise.all(
+    customerIds.map(async (customerId) => {
       try {
-        const payments = await getCustomerPayments(customer.id);
+        const payments = await getCustomerPayments(customerId);
         const creditValue =
           payments.summary?.customerCredit ??
           payments.summary?.availableCredit ??
           payments.summary?.creditBalance ??
           payments.summary?.totalUnallocated ??
           0;
-
         return {
-          customerId: customer.id,
+          customerId,
           customerCredit: Math.max(Number(creditValue) || 0, 0),
         };
       } catch {
-        return {
-          customerId: customer.id,
-          customerCredit: 0,
-        };
+        return { customerId, customerCredit: 0 };
       }
     })
   );
+}
+
+export default async function CustomersPage() {
+  // Three parallel calls total, regardless of customer count: customers,
+  // invoices, and one bulk credits lookup for everyone.
+  const [customerList, invoiceList, bulkCredits] = await Promise.all([
+    getCustomers(),
+    getInvoices(),
+    getCustomerCredits().catch(() => null),
+  ]);
+
+  const customerCredits =
+    bulkCredits ??
+    (await fetchCustomerCreditsFallback(
+      customerList.map((customer) => customer.id)
+    ));
 
   const customerCreditMap = new Map(
     customerCredits.map((entry) => [entry.customerId, entry.customerCredit])
