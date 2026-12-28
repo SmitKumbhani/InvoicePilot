@@ -706,6 +706,26 @@ export async function exportInvoicesBundle(): Promise<InvoiceExportBundle> {
   return res.json();
 }
 
+export type DriveBackupResult = {
+  ok: boolean;
+  filename?: string;
+  bytes?: number;
+  counts?: Record<string, number>;
+  error?: string;
+};
+
+export async function triggerDriveBackup(): Promise<DriveBackupResult> {
+  const res = await backendFetch(`${API_BASE_URL}/backup/run`, {
+    method: "POST",
+    cache: "no-store",
+  });
+  const payload = (await res.json().catch(() => ({}))) as DriveBackupResult;
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || "Backup failed");
+  }
+  return payload;
+}
+
 export async function importInvoicesBundle(
   bundle: InvoiceExportBundle
 ): Promise<InvoiceImportResult> {

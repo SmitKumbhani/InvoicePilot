@@ -241,6 +241,10 @@ export const useApi = () => {
     );
   };
 
+  const triggerDriveBackup = async () => {
+    return wrapApi("triggerDriveBackup", () => serverActions.triggerDriveBackup());
+  };
+
   const importInvoicesBundle = async (bundle: InvoiceExportBundle) => {
     return runStreamingImport<InvoiceImportResult>(
       "importInvoicesBundle",
@@ -280,5 +284,6 @@ export const useApi = () => {
     deleteInvoice,
     exportInvoicesBundle,
     importInvoicesBundle,
+    triggerDriveBackup,
   };
 };

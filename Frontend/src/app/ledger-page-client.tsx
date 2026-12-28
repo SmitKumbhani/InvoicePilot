@@ -1,7 +1,7 @@
 "use client";
 
 import { LedgerClient } from "@/components/ledger-client";
-import { Download, Search, Upload } from "lucide-react";
+import { CloudUpload, Download, Loader2, Search, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -15,13 +15,14 @@ import { triggerFileDownload } from "@/lib/csv-utils";
 
 export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) {
   const router = useRouter();
-  const { exportInvoicesBundle, importInvoicesBundle } = useApi();
+  const { exportInvoicesBundle, importInvoicesBundle, triggerDriveBackup } = useApi();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [searchTerm, setSearchTerm] = useState("");
   const debouncedSearchTerm = useDebounce(searchTerm, 200);
   const [isImporting, setIsImporting] = useState(false);
+  const [isBackingUp, setIsBackingUp] = useState(false);
 
   const filteredInvoices = useMemo(() => {
     return invoices?.filter((invoice) => {
@@ -57,6 +58,27 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
         title: "Export Failed",
         description: message,
       });
+    }
+  };
+
+  const handleBackupToDrive = async () => {
+    setIsBackingUp(true);
+    try {
+      const result = await triggerDriveBackup();
+      const counts = result.counts || {};
+      toast({
+        title: "Backup Saved to Google Drive",
+        description: `${result.filename} • ${counts.invoices ?? 0} invoice(s), ${counts.customers ?? 0} customer(s), ${counts.items ?? 0} item(s).`,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast({
+        variant: "destructive",
+        title: "Backup Failed",
+        description: message,
+      });
+    } finally {
+      setIsBackingUp(false);
     }
   };
 
@@ -148,6 +170,14 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
           <Button variant="outline" onClick={handleExportJson}>
             <Download className="mr-2 h-4 w-4" />
             Export JSON
+          </Button>
+          <Button variant="outline" onClick={handleBackupToDrive} disabled={isBackingUp}>
+            {isBackingUp ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <CloudUpload className="mr-2 h-4 w-4" />
+            )}
+            {isBackingUp ? "Backing up..." : "Backup to Drive"}
           </Button>
           <Button variant="outline" onClick={handleImportClick} disabled={isImporting}>
             <Upload className="mr-2 h-4 w-4" />
