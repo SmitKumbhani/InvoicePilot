@@ -12,6 +12,15 @@ import { useApi } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { useDebounce } from "@/hooks/use-debounce";
 import { triggerFileDownload } from "@/lib/csv-utils";
+import dynamic from "next/dynamic";
+
+const RestoreBackupDialog = dynamic(
+  () =>
+    import("@/components/restore-backup-dialog").then(
+      (mod) => mod.RestoreBackupDialog
+    ),
+  { ssr: false }
+);
 
 export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) {
   const router = useRouter();
@@ -183,6 +192,7 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
             <Upload className="mr-2 h-4 w-4" />
             {isImporting ? "Importing..." : "Import JSON"}
           </Button>
+          <RestoreBackupDialog />
           <Button asChild>
             <Link href="/invoices/new">New Invoice</Link>
           </Button>

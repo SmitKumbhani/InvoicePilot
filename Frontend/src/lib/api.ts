@@ -245,6 +245,18 @@ export const useApi = () => {
     return wrapApi("triggerDriveBackup", () => serverActions.triggerDriveBackup());
   };
 
+  const previewRestoreBackup = async (formData: FormData) => {
+    return wrapApi("previewRestoreBackup", () =>
+      serverActions.previewRestoreBackup(formData)
+    );
+  };
+
+  const executeRestoreBackup = async (formData: FormData) => {
+    return wrapApi("executeRestoreBackup", () =>
+      serverActions.executeRestoreBackup(formData)
+    );
+  };
+
   const importInvoicesBundle = async (bundle: InvoiceExportBundle) => {
     return runStreamingImport<InvoiceImportResult>(
       "importInvoicesBundle",
@@ -285,5 +297,7 @@ export const useApi = () => {
     exportInvoicesBundle,
     importInvoicesBundle,
     triggerDriveBackup,
+    previewRestoreBackup,
+    executeRestoreBackup,
   };
 };

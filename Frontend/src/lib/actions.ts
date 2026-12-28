@@ -726,6 +726,52 @@ export async function triggerDriveBackup(): Promise<DriveBackupResult> {
   return payload;
 }
 
+export type RestorePreview = {
+  ok: boolean;
+  filename?: string;
+  exportedAt?: string | null;
+  counts?: Record<string, number>;
+  error?: string;
+};
+
+export type RestoreResult = {
+  ok: boolean;
+  mode?: string;
+  counts?: Record<string, number>;
+  safetyBackup?: string;
+  error?: string;
+};
+
+export async function previewRestoreBackup(
+  formData: FormData
+): Promise<RestorePreview> {
+  const res = await backendFetch(`${API_BASE_URL}/backup/restore/preview`, {
+    method: "POST",
+    body: formData,
+    cache: "no-store",
+  });
+  const payload = (await res.json().catch(() => ({}))) as RestorePreview;
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || "Could not read backup file");
+  }
+  return payload;
+}
+
+export async function executeRestoreBackup(
+  formData: FormData
+): Promise<RestoreResult> {
+  const res = await backendFetch(`${API_BASE_URL}/backup/restore`, {
+    method: "POST",
+    body: formData,
+    cache: "no-store",
+  });
+  const payload = (await res.json().catch(() => ({}))) as RestoreResult;
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || "Restore failed");
+  }
+  return payload;
+}
+
 export async function importInvoicesBundle(
   bundle: InvoiceExportBundle
 ): Promise<InvoiceImportResult> {
