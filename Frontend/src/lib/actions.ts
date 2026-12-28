@@ -742,6 +742,25 @@ export type RestoreResult = {
   error?: string;
 };
 
+export type BackupStatus = {
+  ok: boolean;
+  hasBackup?: boolean;
+  filename?: string;
+  takenAt?: string;
+  sizeBytes?: number;
+  ageHours?: number;
+  stale?: boolean;
+  backupCount?: number;
+  error?: string;
+};
+
+export async function getBackupStatus(): Promise<BackupStatus> {
+  const res = await backendFetch(`${API_BASE_URL}/backup/status`, {
+    cache: "no-store",
+  });
+  return (await res.json().catch(() => ({ ok: false }))) as BackupStatus;
+}
+
 export async function previewRestoreBackup(
   formData: FormData
 ): Promise<RestorePreview> {

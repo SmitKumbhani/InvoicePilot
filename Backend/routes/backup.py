@@ -16,7 +16,15 @@ from flask import Blueprint, jsonify, request
 
 from backup_bundle import build_backup_zip
 from backup_restore import RestoreError, parse_backup_zip, restore_backup
-from google_drive import DriveError, upload_and_prune
+from datetime import datetime, timezone
+
+from google_drive import (
+    DriveError,
+    ensure_backup_folder,
+    get_access_token,
+    list_backups,
+    upload_and_prune,
+)
 
 bp = Blueprint('backup', __name__)
 
@@ -141,3 +149,35 @@ def restore_run():
     except Exception as exc:
         _alert({'app': 'InvoicePilot', 'event': 'restore_failed', 'error': str(exc)})
         return jsonify({'ok': False, 'error': 'Restore failed; no changes were kept'}), 500
+
+
+@bp.route('/api/backup/status', methods=['GET'])
+def backup_status():
+    """Newest regular backup in Drive and how old it is.
+
+    Lets the UI warn when the daily cron has silently stopped:
+    stale means no backup in the last 36 hours.
+    """
+    try:
+        token = get_access_token()
+        folder_id = ensure_backup_folder(token)
+        backups = list_backups(token, folder_id)
+    except DriveError as exc:
+        return jsonify({'ok': False, 'error': str(exc), 'stale': True}), 502
+
+    if not backups:
+        return jsonify({'ok': True, 'hasBackup': False, 'stale': True})
+
+    newest = backups[0]
+    taken_at = newest['takenAt'].replace(tzinfo=timezone.utc)
+    age_hours = (datetime.now(timezone.utc) - taken_at).total_seconds() / 3600
+    return jsonify({
+        'ok': True,
+        'hasBackup': True,
+        'filename': newest['name'],
+        'takenAt': taken_at.isoformat().replace('+00:00', 'Z'),
+        'sizeBytes': int(newest.get('size') or 0),
+        'ageHours': round(age_hours, 1),
+        'stale': age_hours > 36,
+        'backupCount': len(backups),
+    })

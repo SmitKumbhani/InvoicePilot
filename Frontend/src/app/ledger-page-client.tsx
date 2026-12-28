@@ -14,6 +14,14 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { triggerFileDownload } from "@/lib/csv-utils";
 import dynamic from "next/dynamic";
 
+const BackupStatusChip = dynamic(
+  () =>
+    import("@/components/backup-status-chip").then(
+      (mod) => mod.BackupStatusChip
+    ),
+  { ssr: false }
+);
+
 const RestoreBackupDialog = dynamic(
   () =>
     import("@/components/restore-backup-dialog").then(
@@ -32,6 +40,7 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
   const debouncedSearchTerm = useDebounce(searchTerm, 200);
   const [isImporting, setIsImporting] = useState(false);
   const [isBackingUp, setIsBackingUp] = useState(false);
+  const [backupRefreshKey, setBackupRefreshKey] = useState(0);
 
   const filteredInvoices = useMemo(() => {
     return invoices?.filter((invoice) => {
@@ -75,6 +84,7 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
     try {
       const result = await triggerDriveBackup();
       const counts = result.counts || {};
+      setBackupRefreshKey((key) => key + 1);
       toast({
         title: "Backup Saved to Google Drive",
         description: `${result.filename} • ${counts.invoices ?? 0} invoice(s), ${counts.customers ?? 0} customer(s), ${counts.items ?? 0} item(s).`,
@@ -175,7 +185,8 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
             Track and manage all your invoices.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <BackupStatusChip refreshKey={backupRefreshKey} />
           <Button variant="outline" onClick={handleExportJson}>
             <Download className="mr-2 h-4 w-4" />
             Export JSON
