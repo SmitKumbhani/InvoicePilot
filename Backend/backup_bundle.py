@@ -99,7 +99,7 @@ def collect_backup_data(cur):
 
     cur.execute(
         '''
-        SELECT li.invoice_id, li.line_order, li.item_id, it.name,
+        SELECT li.id, li.invoice_id, li.line_order, li.item_id, it.name,
                it.group_name, li.description, li.group_name,
                li.quantity, li.unit_price
         FROM line_items li
@@ -111,14 +111,15 @@ def collect_backup_data(cur):
     line_item_count = 0
     for row in cur.fetchall():
         line_item_count += 1
-        line_items_by_invoice.setdefault(str(row[0]), []).append({
-            'lineOrder': int(row[1] or 0),
-            'itemId': str(row[2]) if row[2] else None,
-            'itemName': row[3] or row[5] or '',
-            'groupName': (row[6] if row[6] is not None else row[4]) or '',
-            'description': row[5] or '',
-            'quantity': int(row[7] or 0),
-            'unitPrice': _decimal_str(row[8]),
+        line_items_by_invoice.setdefault(str(row[1]), []).append({
+            'id': str(row[0]),
+            'lineOrder': int(row[2] or 0),
+            'itemId': str(row[3]) if row[3] else None,
+            'itemName': row[4] or row[6] or '',
+            'groupName': (row[7] if row[7] is not None else row[5]) or '',
+            'description': row[6] or '',
+            'quantity': int(row[8] or 0),
+            'unitPrice': _decimal_str(row[9]),
         })
 
     invoices = [
@@ -197,14 +198,52 @@ def collect_backup_data(cur):
         ORDER BY table_name, ordinal_position;
         '''
     )
-    schema = {}
+    tables = {}
     for table_name, column_name, data_type, is_nullable, default in cur.fetchall():
-        schema.setdefault(table_name, []).append({
+        tables.setdefault(table_name, {'columns': [], 'constraints': []})['columns'].append({
             'column': column_name,
             'type': data_type,
             'nullable': is_nullable == 'YES',
             'default': default,
         })
+
+    cur.execute(
+        '''
+        SELECT tc.table_name, tc.constraint_name, tc.constraint_type,
+               kcu.column_name, ccu.table_name, ccu.column_name
+        FROM information_schema.table_constraints tc
+        JOIN information_schema.key_column_usage kcu
+          ON tc.constraint_name = kcu.constraint_name
+         AND tc.table_schema = kcu.table_schema
+        LEFT JOIN information_schema.constraint_column_usage ccu
+          ON tc.constraint_name = ccu.constraint_name
+         AND tc.table_schema = ccu.table_schema
+        WHERE tc.table_schema = 'public'
+          AND tc.constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY', 'UNIQUE')
+        ORDER BY tc.table_name, tc.constraint_name, kcu.ordinal_position;
+        '''
+    )
+    for table_name, name, ctype, column, ref_table, ref_column in cur.fetchall():
+        entry = tables.setdefault(table_name, {'columns': [], 'constraints': []})
+        constraint = next(
+            (c for c in entry['constraints'] if c['name'] == name), None
+        )
+        if constraint is None:
+            constraint = {
+                'name': name,
+                'type': ctype,
+                'columns': [],
+                'references': (
+                    {'table': ref_table, 'columns': []} if ref_table else None
+                ),
+            }
+            entry['constraints'].append(constraint)
+        if column not in constraint['columns']:
+            constraint['columns'].append(column)
+        if ref_column and ref_column not in constraint['references']['columns']:
+            constraint['references']['columns'].append(ref_column)
+
+    schema = {'tables': tables}
 
     return {
         'customers': customers,
