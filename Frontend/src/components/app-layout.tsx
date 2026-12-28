@@ -51,10 +51,10 @@ function AppLayoutShell({
       <Sidebar>
         <AppSidebar />
       </Sidebar>
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <AppHeader authEnabled={authEnabled} />
         <SidebarInset>
-          <main className="flex-1 p-4 md:p-6">
+          <main className="min-w-0 flex-1 p-4 md:p-6">
             {enabled ? <SafeModePlaceholder /> : children}
           </main>
         </SidebarInset>

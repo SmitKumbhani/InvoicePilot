@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useEffect } from "react";
+import { memo, useCallback, useRef, useState, useEffect } from "react";
 import type { Invoice } from "@/lib/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -78,12 +78,21 @@ export function LedgerClient({ invoices: initialInvoices, onInvoiceUpdate }: Led
 
   const tabValues: (Invoice["status"] | "all")[] = ["all", "pending", "partially-paid", "paid"];
 
-  const handleRowClick = (invoiceId: string) => {
-    router.push(`/invoices/${invoiceId}`);
-  };
+  // Stable callbacks (latest values via ref) so memoised rows below
+  // don't re-render on every parent render, e.g. while searching.
+  const latestRef = useRef({ invoices, deleteInvoice, getInvoices, toast, onInvoiceUpdate });
+  latestRef.current = { invoices, deleteInvoice, getInvoices, toast, onInvoiceUpdate };
 
-  const handlePrint = async (e: React.MouseEvent, invoiceId: string) => {
+  const handleRowClick = useCallback(
+    (invoiceId: string) => {
+      router.push(`/invoices/${invoiceId}`);
+    },
+    [router]
+  );
+
+  const handlePrint = useCallback(async (e: React.MouseEvent, invoiceId: string) => {
     e.stopPropagation();
+    const { invoices, getInvoices } = latestRef.current;
     const fallbackInvoice = invoices.find((invoice) => invoice.id === invoiceId);
     if (!fallbackInvoice) {
       return;
@@ -119,10 +128,11 @@ export function LedgerClient({ invoices: initialInvoices, onInvoiceUpdate }: Led
     } catch {
       // Keep fallback context if this fetch fails.
     }
-  };
+  }, []);
 
-  const handleDeleteInvoice = async (e: React.MouseEvent, invoiceId: string) => {
+  const handleDeleteInvoice = useCallback(async (e: React.MouseEvent, invoiceId: string) => {
     e.stopPropagation();
+    const { deleteInvoice, toast, onInvoiceUpdate } = latestRef.current;
     setIsDeleting(true);
     try {
       await deleteInvoice(invoiceId);
@@ -141,7 +151,7 @@ export function LedgerClient({ invoices: initialInvoices, onInvoiceUpdate }: Led
     } finally {
       setIsDeleting(false);
     }
-  };
+  }, []);
 
 
   return (
@@ -254,7 +264,30 @@ function InvoiceCardList({ invoices, onCardClick, onPrintClick, onDeleteClick, i
   return (
     <div className="space-y-4">
       {invoices.map((invoice) => (
-        <Card key={invoice.id} onClick={() => onCardClick(invoice.id)} className="cursor-pointer">
+        <InvoiceCard
+          key={invoice.id}
+          invoice={invoice}
+          onCardClick={onCardClick}
+          onPrintClick={onPrintClick}
+          onDeleteClick={onDeleteClick}
+          isDeleting={isDeleting}
+        />
+      ))}
+    </div>
+  );
+}
+
+type InvoiceCardProps = {
+  invoice: Invoice;
+  onCardClick: (invoiceId: string) => void;
+  onPrintClick: (e: React.MouseEvent, invoiceId: string) => void | Promise<void>;
+  onDeleteClick: (e: React.MouseEvent, invoiceId: string) => Promise<void>;
+  isDeleting: boolean;
+};
+
+const InvoiceCard = memo(function InvoiceCard({ invoice, onCardClick, onPrintClick, onDeleteClick, isDeleting }: InvoiceCardProps) {
+  return (
+        <Card onClick={() => onCardClick(invoice.id)} className="cursor-pointer">
           <CardHeader>
             <div className="flex justify-between items-start">
               <div>
@@ -290,10 +323,8 @@ function InvoiceCardList({ invoices, onCardClick, onPrintClick, onDeleteClick, i
               />
           </CardFooter>
         </Card>
-      ))}
-    </div>
   );
-}
+});
 
 
 type InvoiceTableProps = {
@@ -353,7 +384,34 @@ function InvoiceTable({ invoices, onRowClick, onPrintClick, onDeleteClick, isDel
           </TableHeader>
           <TableBody>
             {sortedInvoices.map((invoice) => (
-              <TableRow key={invoice.id} onClick={() => onRowClick(invoice.id)} className="cursor-pointer">
+              <InvoiceTableRow
+                key={invoice.id}
+                invoice={invoice}
+                onRowClick={onRowClick}
+                onPrintClick={onPrintClick}
+                onDeleteClick={onDeleteClick}
+                isDeleting={isDeleting}
+              />
+            ))}
+
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+type InvoiceTableRowProps = {
+  invoice: Invoice;
+  onRowClick: (invoiceId: string) => void;
+  onPrintClick: (e: React.MouseEvent, invoiceId: string) => void | Promise<void>;
+  onDeleteClick: (e: React.MouseEvent, invoiceId: string) => Promise<void>;
+  isDeleting: boolean;
+};
+
+const InvoiceTableRow = memo(function InvoiceTableRow({ invoice, onRowClick, onPrintClick, onDeleteClick, isDeleting }: InvoiceTableRowProps) {
+  return (
+              <TableRow onClick={() => onRowClick(invoice.id)} className="cursor-pointer">
                 <TableCell className="font-medium">
                   {invoice.invoiceNumber}
                 </TableCell>
@@ -386,10 +444,5 @@ function InvoiceTable({ invoices, onRowClick, onPrintClick, onDeleteClick, isDel
                   />
                 </TableCell>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
   );
-}
+});

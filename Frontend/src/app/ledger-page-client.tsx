@@ -10,6 +10,7 @@ import type { Invoice, InvoiceExportBundle } from "@/lib/types";
 import { Input } from "@/components/ui/input";
 import { useApi } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { useDebounce } from "@/hooks/use-debounce";
 import { triggerFileDownload } from "@/lib/csv-utils";
 
 export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) {
@@ -19,20 +20,21 @@ export default function LedgerPageClient({ invoices }: { invoices: Invoice[] }) 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 200);
   const [isImporting, setIsImporting] = useState(false);
 
   const filteredInvoices = useMemo(() => {
     return invoices?.filter((invoice) => {
       const invoiceNumber = invoice.invoiceNumber?.toLowerCase() || "";
       const customerName = invoice.customer?.name?.toLowerCase() || "";
-      const lowerCaseSearchTerm = searchTerm.toLowerCase();
+      const lowerCaseSearchTerm = debouncedSearchTerm.toLowerCase();
 
       return (
         invoiceNumber.includes(lowerCaseSearchTerm) ||
         customerName.includes(lowerCaseSearchTerm)
       );
     });
-  }, [invoices, searchTerm]);
+  }, [invoices, debouncedSearchTerm]);
 
   const handleExportJson = async () => {
     try {

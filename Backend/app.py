@@ -43,12 +43,12 @@ def verify_backend_api_secret():
 
 @app.before_request
 def log_request_info():
-    app.logger.info('Request: %s %s', request.method, request.path)
+    app.logger.debug('Request: %s %s', request.method, request.path)
 
 
 @app.after_request
 def log_response_info(response):
-    app.logger.info('Response: %s %s', response.status_code, request.path)
+    app.logger.debug('Response: %s %s', response.status_code, request.path)
     return response
 
 

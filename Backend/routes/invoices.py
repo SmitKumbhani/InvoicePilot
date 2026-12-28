@@ -123,7 +123,6 @@ def get_invoices():
                 "updatedAt": inv[10],
                 "updated_at": inv[10]
             })
-        print("Invoice List before jsonify:", invoice_list)
         return jsonify(invoice_list)
     except Exception as e:
         print(e)

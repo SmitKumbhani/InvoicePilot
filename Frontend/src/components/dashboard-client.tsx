@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { memo, useState, useMemo } from "react";
 import { SaleItem, Customer, Item } from "@/lib/types";
 import { formatCurrency, cn } from "@/lib/utils";
 import { format, isAfter, isBefore, startOfDay, endOfDay } from "date-fns";
@@ -21,7 +21,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Calendar } from "@/components/ui/calendar";
+import dynamic from "next/dynamic";
+
+const Calendar = dynamic(
+  () => import("@/components/ui/calendar").then((m) => m.Calendar),
+  { ssr: false }
+);
 import {
   Popover,
   PopoverContent,
@@ -130,7 +135,7 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
   };
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-bold font-headline tracking-tight">Dashboard</h1>
@@ -143,7 +148,7 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
 
       <Card>
         <CardContent className="p-4 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
+          <div className="grid grid-cols-1 gap-4 [&>*]:min-w-0 md:grid-cols-3 lg:grid-cols-6">
             <div className="space-y-2">
               <Label>Status</Label>
               <Select value={draftStatus} onValueChange={setDraftStatus}>
@@ -267,13 +272,13 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 [&>*]:min-w-0 md:grid-cols-3">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Quantity</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{summary.totalQuantity}</div>
+            <div className="break-words text-xl font-bold sm:text-2xl">{summary.totalQuantity}</div>
           </CardContent>
         </Card>
         <Card>
@@ -281,7 +286,7 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
             <CardTitle className="text-sm font-medium">Avg Selling Price</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatCurrency(summary.avgSellingPrice)}</div>
+            <div className="break-words text-xl font-bold sm:text-2xl">{formatCurrency(summary.avgSellingPrice)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -289,14 +294,14 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
             <CardTitle className="text-sm font-medium">Total Amount</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatCurrency(summary.totalAmount)}</div>
+            <div className="break-words text-xl font-bold sm:text-2xl">{formatCurrency(summary.totalAmount)}</div>
           </CardContent>
         </Card>
       </div>
 
-      <Card>
-        <CardContent className="p-0 overflow-x-auto">
-          <Table>
+      <Card className="min-w-0 overflow-hidden">
+        <CardContent className="overflow-x-auto p-0">
+          <Table className="min-w-[720px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Date</TableHead>
@@ -318,16 +323,7 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
                 </TableRow>
               ) : (
                 filteredSales.map((sale) => (
-                  <TableRow key={sale.id}>
-                    <TableCell className="whitespace-nowrap">{format(new Date(sale.issueDate), "yyyy-MM-dd")}</TableCell>
-                    <TableCell className="whitespace-nowrap">{sale.invoiceNumber}</TableCell>
-                    <TableCell>{sale.customerName}</TableCell>
-                    <TableCell>{sale.itemName}</TableCell>
-                    <TableCell>{sale.groupName || "-"}</TableCell>
-                    <TableCell className="text-right">{sale.quantity}</TableCell>
-                    <TableCell className="text-right">{formatCurrency(sale.unitPrice)}</TableCell>
-                    <TableCell className="text-right">{formatCurrency(sale.totalAmount)}</TableCell>
-                  </TableRow>
+                  <SaleRow key={sale.id} sale={sale} />
                 ))
               )}
             </TableBody>
@@ -337,3 +333,18 @@ export function DashboardClient({ sales, customers, items }: DashboardClientProp
     </div>
   );
 }
+
+const SaleRow = memo(function SaleRow({ sale }: { sale: SaleItem }) {
+  return (
+    <TableRow>
+      <TableCell className="whitespace-nowrap">{format(new Date(sale.issueDate), "yyyy-MM-dd")}</TableCell>
+      <TableCell className="whitespace-nowrap">{sale.invoiceNumber}</TableCell>
+      <TableCell>{sale.customerName}</TableCell>
+      <TableCell>{sale.itemName}</TableCell>
+      <TableCell>{sale.groupName || "-"}</TableCell>
+      <TableCell className="text-right">{sale.quantity}</TableCell>
+      <TableCell className="text-right">{formatCurrency(sale.unitPrice)}</TableCell>
+      <TableCell className="text-right">{formatCurrency(sale.totalAmount)}</TableCell>
+    </TableRow>
+  );
+});

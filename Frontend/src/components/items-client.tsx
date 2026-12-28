@@ -18,11 +18,17 @@ import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { Button } from "@/components/ui/button";
 import { PlusCircle, Pencil, Download, Upload } from "lucide-react";
 import { formatCurrency } from "@/lib/utils";
-import { ItemDialog } from "./item-dialog";
+import dynamic from "next/dynamic";
+
+const ItemDialog = dynamic(
+  () => import("./item-dialog").then((m) => m.ItemDialog),
+  { ssr: false }
+);
 import { useIsMobile } from "@/hooks/use-mobile";
 import { compareNumber, compareText, useSortableData } from "@/hooks/use-sortable-data";
 import { useApi } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { useDebounce } from "@/hooks/use-debounce";
 import { parseItemsCsv, serializeItemsToCsv } from "@/lib/item-csv";
 import { triggerCsvDownload } from "@/lib/csv-utils";
 
@@ -45,14 +51,16 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
   
   const [itemSearch, setItemSearch] = useState("");
   const [groupSearch, setGroupSearch] = useState("");
+  const debouncedItemSearch = useDebounce(itemSearch, 200);
+  const debouncedGroupSearch = useDebounce(groupSearch, 200);
 
   const filteredItems = useMemo(() => {
     return items.filter(item => {
-      const matchesItem = item.name.toLowerCase().includes(itemSearch.toLowerCase());
-      const matchesGroup = (item.group_name || "").toLowerCase().includes(groupSearch.toLowerCase());
+      const matchesItem = item.name.toLowerCase().includes(debouncedItemSearch.toLowerCase());
+      const matchesGroup = (item.group_name || "").toLowerCase().includes(debouncedGroupSearch.toLowerCase());
       return matchesItem && matchesGroup;
     });
-  }, [items, itemSearch, groupSearch]);
+  }, [items, debouncedItemSearch, debouncedGroupSearch]);
 
   const isMobile = useIsMobile();
   const { sortedData: sortedItems, sortConfig, requestSort } = useSortableData<Item, ItemSortKey>(
@@ -272,12 +280,14 @@ export function ItemsClient({ items: initialItems }: ItemsClientProps) {
         </div>
       </div>
       {itemsContent}
+      {isDialogOpen && (
       <ItemDialog 
         key={selectedItem?.id}
         open={isDialogOpen} 
         onOpenChange={handleDialogClose} 
         item={selectedItem} 
       />
+      )}
     </div>
   );
 }

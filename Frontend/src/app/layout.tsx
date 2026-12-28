@@ -9,7 +9,6 @@ import { isAuth0Configured } from "@/lib/auth0";
 const ptSans = PT_Sans({
   subsets: ["latin"],
   weight: ["400", "700"],
-  style: ["normal", "italic"],
   variable: "--font-pt-sans",
   display: "swap",
 });

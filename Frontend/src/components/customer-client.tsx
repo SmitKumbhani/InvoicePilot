@@ -12,9 +12,20 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Pencil, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { CustomerDialog } from "./customer-dialog";
-import { CustomerPaymentDialog } from "./customer-payment-dialog";
-import { CustomerLedgerDialog } from "./customer-ledger-dialog";
+import dynamic from "next/dynamic";
+
+const CustomerDialog = dynamic(
+  () => import("./customer-dialog").then((m) => m.CustomerDialog),
+  { ssr: false }
+);
+const CustomerPaymentDialog = dynamic(
+  () => import("./customer-payment-dialog").then((m) => m.CustomerPaymentDialog),
+  { ssr: false }
+);
+const CustomerLedgerDialog = dynamic(
+  () => import("./customer-ledger-dialog").then((m) => m.CustomerLedgerDialog),
+  { ssr: false }
+);
 import {
   AlertDialog,
   AlertDialogAction,
@@ -431,6 +442,7 @@ export function CustomerClient({ customers, totals, onCustomerUpdate }: Customer
   return (
     <>
     {customerContent}
+    {isCustomerDialogOpen && (
     <CustomerDialog
         key={selectedCustomer?.id}
         open={isCustomerDialogOpen}
@@ -438,17 +450,22 @@ export function CustomerClient({ customers, totals, onCustomerUpdate }: Customer
         customer={selectedCustomer}
         onCustomerUpdate={onCustomerUpdate}
       />
+    )}
+    {isPaymentDialogOpen && (
       <CustomerPaymentDialog
         open={isPaymentDialogOpen}
         onOpenChange={handlePaymentDialogClose}
         customer={selectedPaymentCustomer}
         onPaymentRecorded={onCustomerUpdate}
       />
+    )}
+    {isLedgerDialogOpen && (
       <CustomerLedgerDialog
         open={isLedgerDialogOpen}
         onOpenChange={handleLedgerDialogClose}
         customer={selectedLedgerCustomer}
       />
+    )}
     </>
   );
 }

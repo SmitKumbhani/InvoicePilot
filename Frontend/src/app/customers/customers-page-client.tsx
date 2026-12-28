@@ -5,10 +5,16 @@ import { useRouter } from "next/navigation";
 import { CustomerClient } from "@/components/customer-client";
 import { Button } from "@/components/ui/button";
 import { Download, PlusCircle, Search, Upload } from "lucide-react";
-import { CustomerDialog } from "@/components/customer-dialog";
+import dynamic from "next/dynamic";
+
+const CustomerDialog = dynamic(
+  () => import("@/components/customer-dialog").then((m) => m.CustomerDialog),
+  { ssr: false }
+);
 import { Input } from "@/components/ui/input";
 import { useApi } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { useDebounce } from "@/hooks/use-debounce";
 import { parseCustomersCsv, serializeCustomersToCsv } from "@/lib/customer-csv";
 import { triggerCsvDownload } from "@/lib/csv-utils";
 import type { Customer, Invoice } from "@/lib/types";
@@ -33,15 +39,16 @@ export default function CustomersPageClient({
 
   const [isCustomerDialogOpen, setIsCustomerDialogOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 200);
   const [isImporting, setIsImporting] = useState(false);
 
   const filteredCustomers = useMemo(() => {
     return customers.filter(
       (customer) =>
-        customer.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        customer.phone.toLowerCase().includes(searchTerm.toLowerCase())
+        customer.name.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        customer.phone.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
-  }, [customers, searchTerm]);
+  }, [customers, debouncedSearchTerm]);
 
   const handleExportCsv = async () => {
     try {
@@ -155,6 +162,7 @@ export default function CustomersPageClient({
           // No-op: Server Actions automatically revalidate the path
         }}
       />
+      {isCustomerDialogOpen && (
       <CustomerDialog
         open={isCustomerDialogOpen}
         onOpenChange={setIsCustomerDialogOpen}
@@ -162,6 +170,7 @@ export default function CustomersPageClient({
           // No-op: Server Actions automatically revalidate the path
         }}
       />
+      )}
     </div>
   );
 }

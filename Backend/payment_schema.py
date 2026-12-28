@@ -1,5 +1,20 @@
 """Resolve the customer-payments schema across historical variants."""
 
+_schema_cache = {}
+
+
+def _cache_key(cur):
+    try:
+        params = cur.connection.get_dsn_parameters()
+    except Exception:
+        return None
+    return (
+        params.get('host'),
+        params.get('port'),
+        params.get('dbname'),
+        params.get('user'),
+    )
+
 
 def get_table_columns(cur, table_name):
     cur.execute(
@@ -25,6 +40,10 @@ def ensure_customer_exists(cur, customer_id):
     return cur.fetchone() is not None
 
 def resolve_payment_schema(cur):
+    key = _cache_key(cur)
+    if key is not None and key in _schema_cache:
+        return _schema_cache[key], None
+
     customer_payment_columns = get_table_columns(cur, 'customer_payments')
     payment_allocation_columns = get_table_columns(cur, 'payment_allocations')
 
@@ -56,7 +75,7 @@ def resolve_payment_schema(cur):
     ):
         return None, 'payment_allocations schema is missing required columns'
 
-    return {
+    schema = {
         'payment_amount_col': payment_amount_col,
         'payment_date_col': payment_date_col,
         'payment_note_col': payment_note_col,
@@ -65,4 +84,7 @@ def resolve_payment_schema(cur):
         'allocation_payment_fk_col': allocation_payment_fk_col,
         'allocation_amount_col': allocation_amount_col,
         'allocation_created_col': allocation_created_col
-    }, None
+    }
+    if key is not None:
+        _schema_cache[key] = schema
+    return schema, None
