@@ -5,7 +5,7 @@ Daily at 02:00 IST (20:30 UTC) Vercel Cron calls the frontend route
 bundle (invoices JSON, customers/items JSON + CSV, allocations, schema
 snapshot, checksum manifest) in one transaction and upload it,
 unencrypted, to a private folder in your Google Drive.
-Retention: 14 daily, 8 weekly, 12 monthly backups; older ones are
+Retention: 30 daily, 8 weekly, 12 monthly backups; older ones are
 deleted automatically.
 
 Auth uses user OAuth with the narrow `drive.file` scope (the app can

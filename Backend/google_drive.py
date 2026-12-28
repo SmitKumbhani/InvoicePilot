@@ -158,7 +158,7 @@ def list_backups(token, folder_id):
     return backups
 
 
-def select_backups_to_keep(backups, keep_daily=14, keep_weekly=8, keep_monthly=12):
+def select_backups_to_keep(backups, keep_daily=30, keep_weekly=8, keep_monthly=12):
     """Grandfather-father-son retention over newest-first backups."""
     keep = set()
     for backup in backups[:keep_daily]:
