@@ -23,6 +23,7 @@ from routes.customers import bp as customers_bp
 from routes.invoice_transfer import bp as invoice_transfer_bp
 from routes.invoices import bp as invoices_bp
 from routes.items import bp as items_bp
+from routes.backup import bp as backup_bp
 from routes.payments import bp as payments_bp
 
 app = Flask(__name__)
@@ -59,6 +60,7 @@ app.register_blueprint(items_bp)
 app.register_blueprint(invoices_bp)
 app.register_blueprint(invoice_transfer_bp)
 app.register_blueprint(payments_bp)
+app.register_blueprint(backup_bp)
 
 app.register_error_handler(404, not_found)
 app.register_error_handler(500, internal_error)

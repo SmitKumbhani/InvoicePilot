@@ -1,6 +1,1 @@
-{
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs",
-  "installCommand": "npm install",
-  "buildCommand": "npm run build"
-}
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build","crons":[{"path":"/api/cron/backup","schedule":"30 20 * * *"}],"framework":"nextjs","installCommand":"npm install"}
