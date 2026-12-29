@@ -1,6 +1,8 @@
 # InvoicePilot auto-backup setup (Google Drive)
 
-Daily at 02:00 IST (20:30 UTC) Vercel Cron calls the frontend route
+Daily at 02:00 IST the Vercel Schedule `daily-backup` (defined in
+`Frontend/vercel.json` under `schedules`, timezone Asia/Kolkata;
+legacy `crons` did not fire) calls the frontend route
 `/api/cron/backup`, which asks the backend to build a complete backup
 bundle (invoices JSON, customers/items JSON + CSV, allocations, schema
 snapshot, checksum manifest) in one transaction and upload it,
@@ -55,7 +57,7 @@ Backend project:
 - `BACKUP_ALERT_WEBHOOK_URL` (optional; POSTed JSON on success/failure)
 
 Frontend project:
-- `CRON_SECRET` — any long random string. Vercel Cron sends it as a
+- `CRON_SECRET` — any long random string. Vercel Schedules sends it as a
   Bearer token; the cron route rejects calls without it.
 
 Redeploy both projects after adding env vars.
@@ -82,3 +84,9 @@ Redeploy both projects after adding env vars.
   files the app created (nothing else in your Drive).
 - If the token leaks: revoke at https://myaccount.google.com/permissions,
   mint a new one with the helper script, update Vercel.
+
+
+Note: `/api/cron/` is exempted in the frontend Auth0 middleware
+(schedule calls have no user session); the route itself verifies
+the `CRON_SECRET` bearer token. The Ledger "Last backup" chip turns
+amber if no backup lands for 36 hours.
