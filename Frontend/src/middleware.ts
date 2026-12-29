@@ -2,6 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { auth0 } from "./lib/auth0";
 
 export async function middleware(request: NextRequest) {
+  // Cron/schedule calls have no user session; the route itself
+  // verifies the CRON_SECRET bearer token.
+  if (request.nextUrl.pathname.startsWith("/api/cron/")) {
+    return NextResponse.next();
+  }
+
   if (!auth0) {
     return NextResponse.next();
   }
